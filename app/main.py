@@ -582,6 +582,7 @@ class UpdateEventPayload(BaseModel):
     curated_title: str | None = None
     summary: str | None = None
     description: str | None = None
+    curator_notes: str | None = None
     is_hidden: bool | None = None
 
 
@@ -602,6 +603,9 @@ def api_update_event(
     if payload.description is not None:
         updates.append("description = ?")
         params.append(payload.description.strip())
+    if payload.curator_notes is not None:
+        updates.append("curator_notes = ?")
+        params.append(payload.curator_notes.strip())
     if payload.is_hidden is not None:
         updates.append("is_hidden = ?")
         params.append(1 if payload.is_hidden else 0)

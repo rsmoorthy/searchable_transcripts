@@ -96,6 +96,9 @@ class Settings:
     litellm_model: str = field(
         default_factory=lambda: os.environ.get("LITELLM_MODEL", "deepseek-v41-flash")
     )
+    classify_concurrency: int = field(
+        default_factory=lambda: max(1, min(6, int(os.environ.get("CLASSIFY_CONCURRENCY", "3"))))
+    )
     ask_ai_daily_limit: int = field(
         default_factory=lambda: int(os.environ.get("ASK_AI_DAILY_LIMIT", "30"))
     )

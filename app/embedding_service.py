@@ -49,17 +49,21 @@ def format_event_passage(ev: dict[str, Any], tags_text: str = "") -> str:
         f"Title: {_display_title(ev)}",
         f"Session: {ev.get('session_type') or ''} ({ev.get('event_date') or ''})",
     ]
-    if ev.get("summary"):
-        parts.append(f"Summary: {ev['summary']}")
     if ev.get("description"):
         parts.append(f"Description: {ev['description']}")
+    if ev.get("curator_notes"):
+        parts.append(f"Curator Notes: {ev['curator_notes']}")
+    if ev.get("summary"):
+        parts.append(f"Summary: {ev['summary']}")
     if tags_text:
         parts.append(f"Topics: {tags_text}")
     return "\n".join(parts)
 
 
 def format_segment_passage(ev: dict[str, Any], clean_text: str) -> str:
-    return f"[{_display_title(ev)} | {ev.get('session_type') or ''}]\n{clean_text}"
+    """Use stable Drive/meeting metadata so AI title or curator edits never invalidate segment embeddings."""
+    base_title = (ev.get("meeting_title") or ev.get("event_code") or "").strip()
+    return f"[{base_title} | {ev.get('session_type') or ''}]\n{clean_text}"
 
 
 class EmbeddingService:

@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS events (
     summary TEXT,
     description TEXT,
     notes TEXT,
+    curator_notes TEXT DEFAULT '',
     access_level TEXT,
     ravi_ji_session TEXT,
     pipeline_status TEXT,
@@ -153,8 +154,10 @@ CREATE TABLE IF NOT EXISTS classification_jobs (
     scope TEXT NOT NULL,
     model TEXT NOT NULL,
     status TEXT NOT NULL,
+    events_total INTEGER DEFAULT 0,
     events_processed INTEGER DEFAULT 0,
     events_failed INTEGER DEFAULT 0,
+    current_event TEXT DEFAULT '',
     prompt_tokens INTEGER DEFAULT 0,
     completion_tokens INTEGER DEFAULT 0,
     error TEXT DEFAULT '',
@@ -243,9 +246,30 @@ def db_session(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
 
 
 def init_db(db_path: Path | None = None) -> None:
+    from app.migrations import run_migrations
+
     now = utc_now()
     with db_session(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        run_migrations(conn)
+
+        # Mark any orphaned 'running' jobs from a prior container restart as interrupted
+        conn.execute(
+            """
+            UPDATE classification_jobs
+            SET status = 'interrupted', current_event = '', finished_at = COALESCE(finished_at, ?)
+            WHERE status = 'running'
+            """,
+            (now,),
+        )
+        conn.execute(
+            """
+            UPDATE sync_jobs
+            SET status = 'interrupted', finished_at = COALESCE(finished_at, ?)
+            WHERE status = 'running'
+            """,
+            (now,),
+        )
 
         # Seed bootstrap admins
         for email in settings.bootstrap_admin_emails:

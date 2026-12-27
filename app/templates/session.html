@@ -18,8 +18,13 @@
 
       <h2 id="evTitle" style="margin:0.85rem 0 0.25rem;font-size:1.15rem;">Loading...</h2>
       <div id="evMeta" class="muted" style="margin-bottom:0.6rem;"></div>
-      <p id="evSummary" style="font-size:0.9rem;margin:0.5rem 0;"></p>
-      <p id="evNotes" class="muted" style="font-size:0.82rem;margin:0.35rem 0;"></p>
+      <div id="evDescription" class="hidden" style="font-size:0.92rem;font-weight:500;padding:0.55rem 0.75rem;border-radius:8px;background:var(--surface-muted);margin:0.5rem 0;"></div>
+      <div id="evSummaryWrap" class="hidden" style="margin:0.55rem 0;">
+        <span class="pill" style="font-size:0.7rem;margin-bottom:0.3rem;">AI Summary</span>
+        <p id="evSummary" style="font-size:0.9rem;margin:0.25rem 0 0;"></p>
+      </div>
+      <div id="evCuratorNotes" class="hidden muted" style="font-size:0.84rem;margin:0.45rem 0;"></div>
+      <p id="evNotes" class="muted" style="font-size:0.8rem;margin:0.35rem 0;"></p>
     </div>
 
     <!-- Chapters (LLM or Curated) -->
@@ -56,11 +61,14 @@
     <div class="card">
       <strong style="display:block;margin-bottom:0.5rem;">Curator Controls</strong>
       <form id="curatorEditForm" class="form-grid">
-        <label class="muted">Display Title
-          <input type="text" id="editCuratedTitle" />
+        <label class="muted">Curated Title <span id="aiTitleHint" style="font-weight:400;"></span>
+          <input type="text" id="editCuratedTitle" placeholder="Leave blank to use AI / meeting title" />
         </label>
-        <label class="muted">Summary / Description
-          <textarea id="editDescription" rows="3"></textarea>
+        <label class="muted">Curator / Sheet Description <span style="font-weight:400;">(never overwritten by LLM)</span>
+          <textarea id="editDescription" rows="2"></textarea>
+        </label>
+        <label class="muted">Curator Notes <span style="font-weight:400;">(never overwritten by Drive sync or LLM)</span>
+          <textarea id="editCuratorNotes" rows="2"></textarea>
         </label>
         <label class="inline-row muted" style="cursor:pointer;">
           <input type="checkbox" id="editHidden" style="width:auto;" /> Hide from default search (admin/false-start)
@@ -229,8 +237,31 @@ async function loadSession() {
     ev.duration_min ? `${Math.round(ev.duration_min)} min` : null,
     ev.meeting_title && ev.meeting_title !== ev.display_title ? ev.meeting_title : null,
   ].filter(Boolean).join(" · ");
-  document.getElementById("evSummary").textContent = ev.summary || ev.description || "";
-  document.getElementById("evNotes").textContent = ev.notes ? `Notes: ${ev.notes}` : "";
+  const descEl = document.getElementById("evDescription");
+  if (ev.description) {
+    descEl.textContent = ev.description;
+    descEl.classList.remove("hidden");
+  } else {
+    descEl.classList.add("hidden");
+  }
+
+  const summWrap = document.getElementById("evSummaryWrap");
+  if (ev.summary) {
+    document.getElementById("evSummary").textContent = ev.summary;
+    summWrap.classList.remove("hidden");
+  } else {
+    summWrap.classList.add("hidden");
+  }
+
+  const cNotesEl = document.getElementById("evCuratorNotes");
+  if (ev.curator_notes) {
+    cNotesEl.innerHTML = `<strong>Curator Notes:</strong> ${escHtml(ev.curator_notes)}`;
+    cNotesEl.classList.remove("hidden");
+  } else {
+    cNotesEl.classList.add("hidden");
+  }
+
+  document.getElementById("evNotes").textContent = ev.notes ? `Sheet Notes: ${ev.notes}` : "";
 
   // Media switcher buttons
   const sw = document.getElementById("mediaSwitcher");
@@ -268,7 +299,9 @@ async function loadSession() {
 
   if (IS_CURATOR) {
     document.getElementById("editCuratedTitle").value = ev.curated_title || "";
-    document.getElementById("editDescription").value = ev.description || ev.summary || "";
+    document.getElementById("aiTitleHint").textContent = ev.ai_title ? `(AI: "${ev.ai_title}")` : "";
+    document.getElementById("editDescription").value = ev.description || "";
+    document.getElementById("editCuratorNotes").value = ev.curator_notes || "";
     document.getElementById("editHidden").checked = Boolean(ev.is_hidden);
   }
 }
@@ -336,6 +369,7 @@ if (IS_CURATOR) {
         body: JSON.stringify({
           curated_title: document.getElementById("editCuratedTitle").value,
           description: document.getElementById("editDescription").value,
+          curator_notes: document.getElementById("editCuratorNotes").value,
           is_hidden: document.getElementById("editHidden").checked,
         }),
       });

@@ -387,7 +387,9 @@ function renderResults(data) {
             </div>
             <div class="inline-row">${mediaHtml}</div>
           </div>
-          ${hit.summary ? `<div class="result-snippet">${escHtml(hit.summary)}</div>` : ""}
+          ${hit.description ? `<div class="result-snippet" style="font-weight:500;color:var(--ink);">${escHtml(hit.description)}</div>` : ""}
+          ${hit.summary ? `<div class="result-snippet"><span class="pill" style="margin-right:0.35rem;font-size:0.7rem;">AI Summary</span>${escHtml(hit.summary)}</div>` : ""}
+          ${hit.curator_notes ? `<div class="muted" style="margin-top:0.45rem;font-size:0.82rem;"><strong>Curator note:</strong> ${escHtml(hit.curator_notes)}</div>` : ""}
           ${tagsHtml ? `<div class="inline-row" style="margin-top:0.7rem;">${tagsHtml}</div>` : ""}
         </div>`;
     }

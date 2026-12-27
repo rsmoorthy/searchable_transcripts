@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 import httpx
@@ -162,15 +165,51 @@ def classify_single_event(
         ],
     }
 
+    # Call LiteLLM with automatic exponential backoff on transient 429/5xx errors
+    backoff_delays = (5, 15, 30)
+    data = None
+    last_err: Exception | None = None
     with httpx.Client(timeout=120.0) as client:
-        resp = client.post(
-            f"{settings.litellm_base_url}/chat/completions",
-            headers=headers,
-            json=payload,
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(f"LiteLLM error ({resp.status_code}): {resp.text[:400]}")
-        data = resp.json()
+        for attempt in range(len(backoff_delays) + 1):
+            try:
+                resp = client.post(
+                    f"{settings.litellm_base_url}/chat/completions",
+                    headers=headers,
+                    json=payload,
+                )
+            except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                last_err = exc
+                if attempt < len(backoff_delays):
+                    wait_s = backoff_delays[attempt]
+                    logger.warning("LLM network/timeout for %s, retrying in %ds: %s", event_code, wait_s, exc)
+                    time.sleep(wait_s)
+                    continue
+                raise RuntimeError(f"LiteLLM connection failed for {event_code}: {exc}")
+
+            if resp.status_code == 200:
+                data = resp.json()
+                break
+
+            body_preview = resp.text[:400]
+            body_low = body_preview.lower()
+            is_hard_cap = resp.status_code == 429 and (
+                "daily token limit" in body_low or "monthly token limit" in body_low
+            )
+            is_retryable = (resp.status_code in (429, 502, 503, 504)) and not is_hard_cap
+            if is_retryable and attempt < len(backoff_delays):
+                wait_s = backoff_delays[attempt]
+                logger.warning(
+                    "Transient LiteLLM %s for %s, backing off %ds...",
+                    resp.status_code,
+                    event_code,
+                    wait_s,
+                )
+                time.sleep(wait_s)
+                continue
+            raise RuntimeError(f"LiteLLM error ({resp.status_code}): {body_preview}")
+
+    if data is None:
+        raise RuntimeError(f"LiteLLM failed for {event_code}: {last_err}")
 
     content = data["choices"][0]["message"]["content"]
     usage = data.get("usage") or {}
@@ -315,10 +354,16 @@ def run_classification_job(
 
         cur = conn.execute(
             """
-            INSERT INTO classification_jobs (triggered_by, scope, model, status, started_at)
-            VALUES (?, ?, ?, 'running', ?)
+            INSERT INTO classification_jobs (triggered_by, scope, model, status, events_total, started_at)
+            VALUES (?, ?, ?, 'running', ?, ?)
             """,
-            (triggered_by, f"{scope}:{event_code}" if event_code else scope, chosen_model, started_at),
+            (
+                triggered_by,
+                f"{scope}:{event_code}" if event_code else scope,
+                chosen_model,
+                len(targets),
+                started_at,
+            ),
         )
         job_id = cur.lastrowid
 
@@ -327,17 +372,61 @@ def run_classification_job(
     prompt_tokens = 0
     completion_tokens = 0
     errors: list[str] = []
+    in_flight: set[str] = set()
+    lock = threading.Lock()
 
-    for code in targets:
+    def _flush_progress() -> None:
+        active_str = ", ".join(sorted(in_flight))
+        with db_session() as conn:
+            conn.execute(
+                """
+                UPDATE classification_jobs SET
+                    events_processed = ?,
+                    events_failed = ?,
+                    current_event = ?,
+                    prompt_tokens = ?,
+                    completion_tokens = ?,
+                    error = ?
+                WHERE id = ?
+                """,
+                (
+                    processed,
+                    failed,
+                    active_str,
+                    prompt_tokens,
+                    completion_tokens,
+                    "\n".join(errors[:10]),
+                    job_id,
+                ),
+            )
+
+    def _worker(code: str) -> None:
+        nonlocal processed, failed, prompt_tokens, completion_tokens
+        with lock:
+            in_flight.add(code)
+            _flush_progress()
         try:
             usage = classify_single_event(code, model=chosen_model)
-            processed += 1
-            prompt_tokens += usage["prompt_tokens"]
-            completion_tokens += usage["completion_tokens"]
+            with lock:
+                processed += 1
+                prompt_tokens += usage["prompt_tokens"]
+                completion_tokens += usage["completion_tokens"]
+                in_flight.discard(code)
+                _flush_progress()
         except Exception as exc:
-            failed += 1
-            errors.append(f"{code}: {exc}")
             logger.warning("Classification failed for %s: %s", code, exc)
+            with lock:
+                failed += 1
+                errors.append(f"{code}: {exc}")
+                in_flight.discard(code)
+                _flush_progress()
+
+    workers = min(max(1, settings.classify_concurrency), max(1, len(targets)))
+    if targets:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_worker, code) for code in targets]
+            for fut in as_completed(futures):
+                fut.result()
 
     status = "completed" if failed == 0 else ("partial" if processed > 0 else "failed")
     with db_session() as conn:
@@ -347,6 +436,7 @@ def run_classification_job(
                 status = ?,
                 events_processed = ?,
                 events_failed = ?,
+                current_event = '',
                 prompt_tokens = ?,
                 completion_tokens = ?,
                 error = ?,

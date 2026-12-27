@@ -148,8 +148,9 @@ class SearchService:
                     "searchableAttributes": [
                         "display_title",
                         "meeting_title",
-                        "summary",
                         "description",
+                        "curator_notes",
+                        "summary",
                         "tags_text",
                         "notes",
                         "event_code",
@@ -282,6 +283,7 @@ class SearchService:
             "display_title": dtitle,
             "summary": ev_dict.get("summary") or "",
             "description": ev_dict.get("description") or "",
+            "curator_notes": ev_dict.get("curator_notes") or "",
             "notes": ev_dict.get("notes") or "",
             "tag_slugs": tag_slugs,
             "tag_labels": tag_labels,
@@ -292,9 +294,9 @@ class SearchService:
             "has_timestamps": bool(ev_dict.get("has_timestamps")),
             "is_hidden": bool(ev_dict.get("is_hidden")),
         }
-        ev_vec = vectors.get(f"evt:{event_code}")
-        if ev_vec:
-            event_doc["_vectors"] = {EMBEDDER_NAME: ev_vec}
+        if embedding_service.enabled:
+            ev_vec = vectors.get(f"evt:{event_code}")
+            event_doc["_vectors"] = {EMBEDDER_NAME: ev_vec if ev_vec else None}
 
         seg_docs = []
         for s in segs:
@@ -319,9 +321,9 @@ class SearchService:
                 "has_audio": bool(ev_dict.get("audio_drive_id")),
                 "is_hidden": bool(ev_dict.get("is_hidden")),
             }
-            s_vec = vectors.get(f"seg:{seg_id}")
-            if s_vec:
-                sdoc["_vectors"] = {EMBEDDER_NAME: s_vec}
+            if embedding_service.enabled:
+                s_vec = vectors.get(f"seg:{seg_id}")
+                sdoc["_vectors"] = {EMBEDDER_NAME: s_vec if s_vec else None}
             seg_docs.append(sdoc)
 
         try:
@@ -383,6 +385,7 @@ class SearchService:
                 "display_title": dtitle,
                 "summary": ev.get("summary") or "",
                 "description": ev.get("description") or "",
+                "curator_notes": ev.get("curator_notes") or "",
                 "notes": ev.get("notes") or "",
                 "tag_slugs": tag_slugs,
                 "tag_labels": tag_labels,
@@ -393,9 +396,9 @@ class SearchService:
                 "has_timestamps": bool(ev.get("has_timestamps")),
                 "is_hidden": bool(ev.get("is_hidden")),
             }
-            ev_vec = vectors.get(f"evt:{code}")
-            if ev_vec:
-                doc["_vectors"] = {EMBEDDER_NAME: ev_vec}
+            if embedding_service.enabled:
+                ev_vec = vectors.get(f"evt:{code}")
+                doc["_vectors"] = {EMBEDDER_NAME: ev_vec if ev_vec else None}
             event_docs.append(doc)
             event_lookup[code] = doc
 
@@ -425,9 +428,9 @@ class SearchService:
                 "has_audio": ev_doc["has_audio"],
                 "is_hidden": ev_doc["is_hidden"],
             }
-            s_vec = vectors.get(f"seg:{seg_id}")
-            if s_vec:
-                sdoc["_vectors"] = {EMBEDDER_NAME: s_vec}
+            if embedding_service.enabled:
+                s_vec = vectors.get(f"seg:{seg_id}")
+                sdoc["_vectors"] = {EMBEDDER_NAME: s_vec if s_vec else None}
             seg_docs.append(sdoc)
 
         try:
@@ -691,7 +694,9 @@ class SearchService:
                         "session_type": h.get("session_type", ""),
                         "meeting_title": h.get("meeting_title", ""),
                         "display_title": h.get("display_title", h["event_code"]),
-                        "summary": h.get("summary") or h.get("description") or "",
+                        "description": h.get("description") or "",
+                        "curator_notes": h.get("curator_notes") or "",
+                        "summary": h.get("summary") or "",
                         "tag_slugs": h.get("tag_slugs", []),
                         "tag_labels": h.get("tag_labels", []),
                         "word_count": h.get("word_count", 0),
@@ -765,7 +770,9 @@ class SearchService:
                             "session_type": d.get("session_type") or "",
                             "meeting_title": d.get("meeting_title") or "",
                             "display_title": _display_title(d),
-                            "summary": d.get("summary") or d.get("description") or "",
+                            "description": d.get("description") or "",
+                            "curator_notes": d.get("curator_notes") or "",
+                            "summary": d.get("summary") or "",
                             "tag_slugs": [t["slug"] for t in tlist],
                             "tag_labels": [t["label"] for t in tlist],
                             "word_count": d.get("word_count") or 0,

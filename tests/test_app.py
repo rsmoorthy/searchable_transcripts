@@ -340,3 +340,71 @@ def test_ask_ai_grounded_qa_and_rbac(isolated_app: TestClient):
     assert len(body["sources"]) >= 1
     assert body["sources"][0]["event_code"] == "E00088"
     assert body["usage"]["prompt_tokens"] == 310
+
+
+def test_migrations_curator_fields_and_stable_segment_hash(isolated_app: TestClient):
+    from app.embedding_service import content_hash, format_segment_passage
+    from app.llm_service import run_classification_job
+
+    # Verify PRAGMA user_version reached latest migration (v3)
+    with db.db_session() as conn:
+        uv = conn.execute("PRAGMA user_version").fetchone()[0]
+    assert uv == 3
+
+    # Verify segment hash does NOT change when ai_title or curated_title changes
+    ev_before = {"event_code": "E00088", "meeting_title": "Buddham Sharanam Gachchami", "session_type": "Satsang", "ai_title": "", "curated_title": ""}
+    ev_after = {**ev_before, "ai_title": "Brand New AI Title", "curated_title": "Human Title"}
+    assert content_hash(format_segment_passage(ev_before, "Hello world")) == content_hash(
+        format_segment_passage(ev_after, "Hello world")
+    )
+
+    # Curator updates curator_notes; verify both description & summary stay separate
+    cur_c = _auth_cookies("curator@example.com")
+    upd = isolated_app.patch(
+        "/api/events/E00088",
+        cookies=cur_c,
+        json={"curator_notes": "Verify verse numbering with Indrani"},
+    )
+    assert upd.status_code == 200
+
+    # Run parallel classification job and verify progress fields & non-overwrite of description/curator_notes
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "choices": [
+            {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "suggested_title": "AI Title",
+                            "summary": "AI generated summary text.",
+                            "tags": [],
+                            "chapters": [],
+                            "new_tag_suggestions": [],
+                            "new_glossary_candidates": [],
+                        }
+                    )
+                }
+            }
+        ],
+        "usage": {"prompt_tokens": 200, "completion_tokens": 50},
+    }
+    with patch("app.llm_service.httpx.Client") as mock_client_cls:
+        mock_client = mock_client_cls.return_value.__enter__.return_value
+        mock_client.post.return_value = mock_resp
+        job = run_classification_job(triggered_by="curator@example.com", scope="unclassified")
+
+    assert job["status"] == "completed"
+    assert job["events_processed"] == 1
+
+    jobs = isolated_app.get("/api/classify/jobs", cookies=cur_c).json()["items"]
+    assert jobs[0]["events_total"] == 1
+    assert jobs[0]["events_processed"] == 1
+    assert jobs[0]["current_event"] == ""
+
+    # Browse results MUST return description, curator_notes, and summary separately!
+    browse = isolated_app.get("/api/search", cookies=cur_c).json()
+    ev_hit = next(h for h in browse["hits"] if h["event_code"] == "E00088")
+    assert ev_hit["description"] == "Blessing can be a curse. mosquito story"
+    assert ev_hit["summary"] == "AI generated summary text."
+    assert ev_hit["curator_notes"] == "Verify verse numbering with Indrani"
