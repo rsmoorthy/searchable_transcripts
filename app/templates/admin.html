@@ -1,0 +1,166 @@
+{% extends "base.html" %}
+{% block title %}Admin Panel — {{ app_title }}{% endblock %}
+{% block content %}
+<h1 style="margin-top:0;font-size:1.5rem;">Admin Panel</h1>
+
+<div class="form-grid" style="gap:1.35rem;">
+  <!-- User & Role Management -->
+  <section class="card">
+    <h3 style="margin-top:0;">User Access &amp; Roles</h3>
+    <p class="muted">Only Google accounts with an assigned role (<code>admin</code>, <code>curator</code>, or <code>reader</code>) can access transcripts. Users with role <code>none</code> see the Restricted Access screen.</p>
+
+    <form id="addUserForm" class="inline-row" style="margin-bottom:1rem;">
+      <input type="email" id="newUserEmail" placeholder="user@gmail.com" style="flex:2;" required />
+      <input type="text" id="newUserName" placeholder="Optional display name" style="flex:1;" />
+      <select id="newUserRole" style="max-width:150px;">
+        <option value="reader">reader</option>
+        <option value="curator">curator</option>
+        <option value="admin">admin</option>
+        <option value="none">none (restricted)</option>
+      </select>
+      <button type="submit" class="btn btn-primary btn-sm">Add / Update Role</button>
+    </form>
+
+    <div id="usersContainer">Loading...</div>
+  </section>
+
+  <!-- Hybrid Vector Embeddings -->
+  <section class="card">
+    <h3 style="margin-top:0;">Hybrid Vector Embeddings (Ollama)</h3>
+    <p class="muted">Powers Hybrid &amp; Semantic search in Meilisearch and retrieval for Ask AI.</p>
+    <div id="embStatsGrid" class="stat-grid"></div>
+    <div class="inline-row">
+      <button class="btn btn-primary btn-sm" id="embedMissingBtn">Generate Missing Embeddings &amp; Reindex</button>
+      <button class="btn btn-sm" id="refreshEmbBtn">Refresh Status</button>
+    </div>
+  </section>
+
+  <!-- Google Drive Sync & Search Index -->
+  <section class="card">
+    <h3 style="margin-top:0;">Google Drive Sync &amp; Search Index</h3>
+    <p class="muted">Active LLM model: <code>{{ litellm_model }}</code></p>
+    <div class="inline-row" style="margin-bottom:1rem;">
+      <button class="btn btn-primary btn-sm" id="syncIncBtn">Sync New / Updated from Google Drive</button>
+      <button class="btn btn-sm" id="syncForceBtn">Force Re-parse All Transcripts</button>
+      <button class="btn btn-sm" id="reindexBtn">Reindex Meilisearch</button>
+      <button class="btn btn-sm" id="refreshSyncBtn">Refresh</button>
+    </div>
+    <div id="syncJobsContainer">Loading...</div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function loadUsers() {
+  const data = await apiFetch("/api/admin/users");
+  const el = document.getElementById("usersContainer");
+  el.innerHTML = `<table><thead><tr><th>Email</th><th>Name</th><th>Role</th><th>Last Login</th><th>Change Role</th></tr></thead><tbody>` +
+    data.items.map(u => `
+      <tr>
+        <td><strong>${escHtml(u.email)}</strong></td>
+        <td>${escHtml(u.name || "")}</td>
+        <td><span class="role-badge role-${escHtml(u.role)}">${escHtml(u.role)}</span></td>
+        <td class="muted">${escHtml(u.last_login_at || "Never")}</td>
+        <td>
+          <select style="width:auto;" data-email="${escHtml(u.email)}" onchange="changeRole(this.dataset.email, this.value)">
+            ${["admin", "curator", "reader", "none"].map(r => `<option value="${r}" ${u.role === r ? "selected" : ""}>${r}</option>`).join("")}
+          </select>
+        </td>
+      </tr>`).join("") + `</tbody></table>`;
+}
+
+async function changeRole(email, role) {
+  try {
+    await apiFetch("/api/admin/users", {
+      method: "POST",
+      body: JSON.stringify({ email, role }),
+    });
+    showToast(`Updated ${email} -> ${role}`);
+    loadUsers();
+  } catch (err) {
+    showToast(err.message);
+    loadUsers();
+  }
+}
+
+document.getElementById("addUserForm").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/api/admin/users", {
+      method: "POST",
+      body: JSON.stringify({
+        email: document.getElementById("newUserEmail").value,
+        name: document.getElementById("newUserName").value,
+        role: document.getElementById("newUserRole").value,
+      }),
+    });
+    document.getElementById("newUserEmail").value = "";
+    document.getElementById("newUserName").value = "";
+    showToast("User role saved.");
+    loadUsers();
+  } catch (err) { showToast(err.message); }
+};
+
+async function loadEmbeddingStats() {
+  const s = await apiFetch("/api/admin/embeddings-status");
+  document.getElementById("embStatsGrid").innerHTML = `
+    <div class="stat-box"><div class="stat-label">Provider / Status</div><div class="stat-val" style="font-size:1rem;">${escHtml(s.provider)} · ${s.healthy ? "Online" : "Offline"}</div></div>
+    <div class="stat-box"><div class="stat-label">Model (${s.dimensions}d)</div><div class="stat-val" style="font-size:0.95rem;">${escHtml(s.model)}</div></div>
+    <div class="stat-box"><div class="stat-label">Embedded Segments</div><div class="stat-val">${s.embedded_segments.toLocaleString()} / ${s.total_segments.toLocaleString()}</div></div>
+    <div class="stat-box"><div class="stat-label">Embedded Sessions</div><div class="stat-val">${s.embedded_events} / ${s.total_events}</div></div>
+  `;
+}
+
+document.getElementById("embedMissingBtn").onclick = async () => {
+  try {
+    await apiFetch("/api/admin/embed", { method: "POST" });
+    showToast("Embedding job queued in background! Click Refresh Status to monitor.");
+    setTimeout(loadEmbeddingStats, 2000);
+  } catch (err) { showToast(err.message); }
+};
+document.getElementById("refreshEmbBtn").onclick = loadEmbeddingStats;
+
+async function loadSyncJobs() {
+  const data = await apiFetch("/api/admin/sync-jobs");
+  const el = document.getElementById("syncJobsContainer");
+  if (!data.items.length) {
+    el.innerHTML = `<p class="muted">No Drive sync jobs run yet.</p>`;
+    return;
+  }
+  el.innerHTML = `<table><thead><tr><th>ID</th><th>Triggered By</th><th>Status</th><th>Events</th><th>Updated</th><th>Segments</th><th>Started</th></tr></thead><tbody>` +
+    data.items.map(j => `
+      <tr>
+        <td>#${j.id}</td>
+        <td class="muted">${escHtml(j.triggered_by)}</td>
+        <td><span class="pill">${escHtml(j.status)}</span>${j.error ? `<div class="muted" style="color:var(--danger);">${escHtml(j.error)}</div>` : ""}</td>
+        <td>${j.events_total}</td>
+        <td>${j.transcripts_updated}</td>
+        <td>${j.segments_indexed}</td>
+        <td class="muted">${escHtml(j.started_at)}</td>
+      </tr>`).join("") + `</tbody></table>`;
+}
+
+document.getElementById("syncIncBtn").onclick = async () => {
+  await apiFetch("/api/admin/sync", { method: "POST", body: JSON.stringify({ force_reparse: false }) });
+  showToast("Incremental Drive sync queued.");
+  setTimeout(loadSyncJobs, 1000);
+};
+document.getElementById("syncForceBtn").onclick = async () => {
+  await apiFetch("/api/admin/sync", { method: "POST", body: JSON.stringify({ force_reparse: true }) });
+  showToast("Full force re-parse sync queued.");
+  setTimeout(loadSyncJobs, 1000);
+};
+document.getElementById("reindexBtn").onclick = async () => {
+  try {
+    await apiFetch("/api/admin/reindex", { method: "POST" });
+    showToast("Meilisearch reindexed!");
+  } catch (err) { showToast(err.message); }
+};
+document.getElementById("refreshSyncBtn").onclick = loadSyncJobs;
+
+loadUsers();
+loadEmbeddingStats();
+loadSyncJobs();
+</script>
+{% endblock %}

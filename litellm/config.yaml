@@ -1,0 +1,47 @@
+# Generic Lightweight Go LLM Proxy Configuration
+# Exposes a restricted model allowlist with max_tokens, RPM/TPM, and hard daily/monthly token limits
+# across CommandCode.ai (and optionally OpenCode.ai once OPENCODE_API_KEY is configured).
+
+model_list:
+  # Primary group: DeepSeek V4.1 Flash via CommandCode.ai
+  - model_name: deepseek-v41-flash
+    litellm_params:
+      model: openai/deepseek/deepseek-v4.1-flash
+      api_base: os.environ/COMMANDCODE_API_BASE
+      api_key: os.environ/COMMANDCODE_API_KEY
+      max_tokens: 4096
+      tpm: 60000
+      rpm: 30
+
+  # Direct CommandCode alias
+  - model_name: commandcode/deepseek-v41-flash
+    litellm_params:
+      model: openai/deepseek/deepseek-v4.1-flash
+      api_base: os.environ/COMMANDCODE_API_BASE
+      api_key: os.environ/COMMANDCODE_API_KEY
+      max_tokens: 4096
+      tpm: 60000
+      rpm: 30
+
+  # Uncomment below once OPENCODE_API_KEY is set in litellm/.env
+  # - model_name: deepseek-v41-flash
+  #   litellm_params:
+  #     model: openai/deepseek/deepseek-v4.1-flash
+  #     api_base: os.environ/OPENCODE_API_BASE
+  #     api_key: os.environ/OPENCODE_API_KEY
+  #     max_tokens: 4096
+  #     tpm: 60000
+  #     rpm: 30
+
+router_settings:
+  num_retries: 2
+  timeout: 90
+
+litellm_settings:
+  request_timeout: 90
+  # Hard persistent token caps (persisted in /data/usage.json; set 0 to disable)
+  daily_token_limit: 500000
+  monthly_token_limit: 5000000
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

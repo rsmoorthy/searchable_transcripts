@@ -1,0 +1,472 @@
+{% extends "base.html" %}
+{% block title %}Search &amp; Ask AI — {{ app_title }}{% endblock %}
+{% block content %}
+<section class="search-console">
+  <div class="console-header">
+    <div class="segmented" role="tablist" aria-label="Search Mode">
+      <button type="button" class="segmented-btn active" id="modeSearchBtn" data-mode="search">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        Search Transcripts
+      </button>
+      <button type="button" class="segmented-btn" id="modeAskBtn" data-mode="ask">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+        Ask AI
+      </button>
+    </div>
+
+    <div class="inline-row">
+      <div id="retrievalModeWrap" class="segmented" style="padding:2px;" title="Retrieval mode for transcript search">
+        <button type="button" class="seg-pill-btn active" data-ret="hybrid">Hybrid</button>
+        <button type="button" class="seg-pill-btn" data-ret="keyword">Exact</button>
+        <button type="button" class="seg-pill-btn" data-ret="semantic">Semantic</button>
+      </div>
+      <button class="btn btn-sm" id="suggestKwBtn" title="Suggest a topic or keyword you want tracked across all talks">+ Suggest Topic</button>
+    </div>
+  </div>
+
+  <!-- Search Input -->
+  <div id="searchBarWrap" class="search-bar-row">
+    <input
+      type="search"
+      id="q"
+      placeholder="Search transcripts, Sanskrit/Hindi/Tamil terms, verses, or concepts (e.g. Ramana Maharshi, Vishrantham, dealing with restlessness)..."
+      autocomplete="off"
+    />
+    <button class="btn btn-primary" id="searchBtn">Search</button>
+  </div>
+
+  <!-- Ask AI Input -->
+  <div id="askBarWrap" class="hidden" style="display:flex;flex-direction:column;gap:0.75rem;">
+    <div class="search-bar-row">
+      <input
+        type="text"
+        id="askInput"
+        placeholder="Ask a question across the talks (e.g. What is the difference between Shantam, Prashantam, and Vishrantham?)..."
+        autocomplete="off"
+      />
+      <button class="btn btn-primary" id="askSubmitBtn">Ask AI</button>
+    </div>
+    <div class="ai-prompts">
+      <button type="button" class="ai-prompt-chip" data-q="What is the difference between Shantam, Prashantam, and Vishrantham?">Shantam vs Prashantam vs Vishrantham</button>
+      <button type="button" class="ai-prompt-chip" data-q="What is taught about unconditional surrender (Sharanagati)?">Unconditional surrender (Sharanagati)</button>
+      <button type="button" class="ai-prompt-chip" data-q="What did the talks explain from Sri Ramana Maharshi's Guru Vachaka Kovai?">Guru Vachaka Kovai teachings</button>
+      <button type="button" class="ai-prompt-chip" data-q="How should one observe thoughts and inner restlessness during silence?">Observing thoughts &amp; silence</button>
+    </div>
+  </div>
+
+  <!-- Filters (shared by both Search and Ask AI!) -->
+  <div class="filters-row">
+    <div id="typePills" class="inline-row"></div>
+    <select id="tagFilter" aria-label="Filter by topic tag">
+      <option value="">All Topics / Tags</option>
+    </select>
+    <input type="date" id="dateFrom" aria-label="From date" title="From date" />
+    <input type="date" id="dateTo" aria-label="To date" title="To date" />
+    {% if user.is_curator %}
+    <label class="inline-row muted" style="font-size:0.82rem;cursor:pointer;">
+      <input type="checkbox" id="includeHidden" style="width:auto;" /> Hidden
+    </label>
+    {% endif %}
+    <button class="btn btn-sm" id="clearFiltersBtn">Reset</button>
+  </div>
+</section>
+
+<!-- Suggest Interested Keyword / Topic Panel -->
+<div id="kwModal" class="card hidden" style="margin-bottom:1.25rem;border-color:var(--accent);">
+  <div class="result-header">
+    <strong>Suggest an Interested Topic or Keyword</strong>
+    <button class="btn btn-sm" id="closeKwBtn">Close</button>
+  </div>
+  <p class="muted" style="margin:0.35rem 0 0.75rem;">
+    Tell curators about themes, scriptures, Sanskrit/Hindi/Tamil terms, or stories you'd like classified across all sessions.
+  </p>
+  <form id="kwForm" class="form-grid">
+    <input type="text" id="kwInput" placeholder="e.g., Queen Madalasa, Ego dissolution, Viveka, Tamil verse..." required />
+    <textarea id="kwNotes" rows="2" placeholder="Optional context or alternate spellings (Sanskrit/Hindi/Tamil)..."></textarea>
+    <div>
+      <button type="submit" class="btn btn-primary btn-sm">Submit Suggestion</button>
+    </div>
+  </form>
+</div>
+
+<!-- Ask AI Output Section -->
+<div id="askOutputWrap" class="hidden"></div>
+
+<!-- Search Results Section -->
+<div id="searchOutputWrap">
+  <div class="results-meta">
+    <div class="inline-row">
+      <span id="resultsSummary">Loading...</span>
+      <button class="btn btn-soft btn-sm hidden" id="refineWithAiBtn">✨ Refine with Ask AI</button>
+    </div>
+    <span id="corpusStats" class="muted"></span>
+  </div>
+
+  <div id="resultsList" class="results-list"></div>
+  <div id="pagination" class="inline-row" style="justify-content:center;margin-top:1.5rem;"></div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+let uiMode = "search"; // "search" | "ask"
+let retrievalMode = "hybrid"; // "hybrid" | "keyword" | "semantic"
+let selectedType = "";
+let currentOffset = 0;
+const PAGE_SIZE = 25;
+let searchTimer = null;
+
+function setUiMode(mode) {
+  uiMode = mode;
+  document.getElementById("modeSearchBtn").classList.toggle("active", mode === "search");
+  document.getElementById("modeAskBtn").classList.toggle("active", mode === "ask");
+  document.getElementById("searchBarWrap").classList.toggle("hidden", mode !== "search");
+  document.getElementById("retrievalModeWrap").classList.toggle("hidden", mode !== "search");
+  document.getElementById("askBarWrap").classList.toggle("hidden", mode !== "ask");
+  document.getElementById("askBarWrap").style.display = mode === "ask" ? "flex" : "none";
+  document.getElementById("searchOutputWrap").classList.toggle("hidden", mode !== "search");
+  document.getElementById("askOutputWrap").classList.toggle("hidden", mode !== "ask");
+  if (mode === "ask") {
+    const qVal = document.getElementById("q").value.trim();
+    const askEl = document.getElementById("askInput");
+    if (qVal && !askEl.value.trim()) askEl.value = qVal;
+    askEl.focus();
+  } else {
+    document.getElementById("q").focus();
+  }
+}
+
+document.getElementById("modeSearchBtn").onclick = () => setUiMode("search");
+document.getElementById("modeAskBtn").onclick = () => setUiMode("ask");
+
+document.querySelectorAll("#retrievalModeWrap button").forEach(btn => {
+  btn.onclick = () => {
+    retrievalMode = btn.dataset.ret;
+    document.querySelectorAll("#retrievalModeWrap button").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    currentOffset = 0;
+    runSearch();
+  };
+});
+
+document.querySelectorAll(".ai-prompt-chip").forEach(chip => {
+  chip.onclick = () => {
+    document.getElementById("askInput").value = chip.dataset.q;
+    runAskAi();
+  };
+});
+
+function parseTimestampSec(tsLabel) {
+  const parts = String(tsLabel || "0").split(":").map(Number);
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  return 0;
+}
+
+function renderGroundedMarkdown(mdText) {
+  let html = escHtml(mdText || "");
+  // Convert inline citations [E00088 @ 00:04:33] into clickable video jump chips
+  html = html.replace(/\[(E\d+)\s*@\s*(\d{1,2}:\d{2}(?::\d{2})?)\]/g, (_, code, ts) => {
+    const sec = parseTimestampSec(ts);
+    return `<a class="ts-chip" href="/events/${encodeURIComponent(code)}?t=${sec}" title="Jump to ${code} at ${ts}">▶ ${code} · ${ts}</a>`;
+  });
+  // Bold & italic
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  // Headings & bullet lists & paragraphs
+  const lines = html.split(/\r?\n/);
+  const out = [];
+  let inList = false;
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (inList) { out.push("</ul>"); inList = false; }
+      continue;
+    }
+    if (/^[-*•]\s+/.test(line)) {
+      if (!inList) { out.push("<ul>"); inList = true; }
+      out.push(`<li>${line.replace(/^[-*•]\s+/, "")}</li>`);
+    } else if (/^#{1,3}\s+/.test(line)) {
+      if (inList) { out.push("</ul>"); inList = false; }
+      out.push(`<p><strong>${line.replace(/^#{1,3}\s+/, "")}</strong></p>`);
+    } else {
+      if (inList) { out.push("</ul>"); inList = false; }
+      out.push(`<p>${line}</p>`);
+    }
+  }
+  if (inList) out.push("</ul>");
+  return out.join("\n");
+}
+
+async function runAskAi() {
+  const question = document.getElementById("askInput").value.trim();
+  if (question.length < 3) {
+    showToast("Please enter a question.");
+    return;
+  }
+  const outEl = document.getElementById("askOutputWrap");
+  outEl.classList.remove("hidden");
+  outEl.innerHTML = `
+    <div class="ai-answer-card">
+      <div class="inline-row" style="justify-content:space-between;margin-bottom:0.85rem;">
+        <strong>Searching transcripts &amp; synthesizing answer...</strong>
+        <span class="pill pill-accent">Hybrid Vectors + DeepSeek</span>
+      </div>
+      <div class="skeleton-line" style="width:94%;"></div>
+      <div class="skeleton-line" style="width:86%;"></div>
+      <div class="skeleton-line" style="width:72%;"></div>
+    </div>`;
+
+  const hiddenCb = document.getElementById("includeHidden");
+  try {
+    const data = await apiFetch("/api/ask", {
+      method: "POST",
+      body: JSON.stringify({
+        question,
+        session_type: selectedType,
+        tag: document.getElementById("tagFilter").value,
+        date_from: document.getElementById("dateFrom").value,
+        date_to: document.getElementById("dateTo").value,
+        include_hidden: Boolean(hiddenCb && hiddenCb.checked),
+      }),
+    });
+
+    const totalTok = (data.usage?.prompt_tokens || 0) + (data.usage?.completion_tokens || 0);
+    const sourcesHtml = (data.sources || []).map(s => {
+      const url = `/events/${encodeURIComponent(s.event_code)}?t=${s.start_sec}`;
+      return `
+        <div class="result-card">
+          <div class="result-header">
+            <div>
+              <a class="result-title" href="${url}">${escHtml(s.display_title)}</a>
+              <div class="result-meta">
+                <span>${escHtml(s.event_code)}</span>
+                <span>·</span>
+                <span>${escHtml(s.event_date)}</span>
+                <span>·</span>
+                <span>${escHtml(s.session_type)}</span>
+              </div>
+            </div>
+            <a class="ts-chip" href="${url}">▶ ${escHtml(s.timestamp_label)}</a>
+          </div>
+          <div class="result-snippet">${escHtml(s.excerpt.slice(0, 340))}${s.excerpt.length > 340 ? "…" : ""}</div>
+        </div>`;
+    }).join("");
+
+    outEl.innerHTML = `
+      <div class="ai-answer-card">
+        <div class="inline-row" style="justify-content:space-between;margin-bottom:0.85rem;">
+          <strong>AI Answer</strong>
+          <div class="inline-row">
+            <span class="pill pill-accent">${escHtml(data.retrieval_engine)}</span>
+            <span class="pill">${escHtml(data.model)}</span>
+            ${totalTok ? `<span class="muted">${totalTok.toLocaleString()} tokens</span>` : ""}
+          </div>
+        </div>
+        <div class="ai-answer-body">${renderGroundedMarkdown(data.answer)}</div>
+      </div>
+      ${sourcesHtml ? `
+        <div style="margin-bottom:0.7rem;" class="muted"><strong>Cited Transcript Excerpts (${data.sources.length})</strong> — click any timestamp to jump straight to the recording</div>
+        <div class="results-list">${sourcesHtml}</div>
+      ` : ""}`;
+  } catch (err) {
+    outEl.innerHTML = `<div class="card" style="border-color:var(--danger);color:var(--danger);">${escHtml(err.message)}</div>`;
+  }
+}
+
+document.getElementById("askSubmitBtn").onclick = runAskAi;
+document.getElementById("askInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); runAskAi(); }
+});
+
+document.getElementById("refineWithAiBtn").onclick = () => {
+  const qVal = document.getElementById("q").value.trim();
+  if (!qVal) return;
+  document.getElementById("askInput").value = qVal;
+  setUiMode("ask");
+  runAskAi();
+};
+
+async function loadFacets() {
+  const data = await apiFetch("/api/facets");
+  const pillsEl = document.getElementById("typePills");
+  pillsEl.innerHTML = `<button class="pill pill-btn active" data-type="">All (${data.stats.visible_events})</button>` +
+    data.session_types.map(t =>
+      `<button class="pill pill-btn" data-type="${escHtml(t.session_type)}">${escHtml(t.session_type)} (${t.count})</button>`
+    ).join("");
+
+  pillsEl.querySelectorAll("button").forEach(btn => {
+    btn.addEventListener("click", () => {
+      selectedType = btn.dataset.type;
+      pillsEl.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+      currentOffset = 0;
+      if (uiMode === "search") runSearch();
+    });
+  });
+
+  const tagSel = document.getElementById("tagFilter");
+  tagSel.innerHTML = `<option value="">All Topics / Tags</option>` +
+    data.tags.map(t => `<option value="${escHtml(t.slug)}">${escHtml(t.label)} (${t.event_count})</option>`).join("");
+
+  const st = data.stats;
+  const emb = st.embeddings || {};
+  const vecLabel = emb.enabled && emb.embedded_segments > 0
+    ? ` · Hybrid (${emb.embedded_segments.toLocaleString()} vectors)`
+    : (st.meilisearch_healthy ? " · Meilisearch" : " · SQLite fallback");
+  document.getElementById("corpusStats").textContent =
+    `${st.visible_events} sessions · ${st.total_segments.toLocaleString()} segments${vecLabel}`;
+}
+
+function renderResults(data) {
+  const list = document.getElementById("resultsList");
+  const summary = document.getElementById("resultsSummary");
+  const refineBtn = document.getElementById("refineWithAiBtn");
+
+  if (data.query) {
+    summary.textContent = `${data.total} matching segment(s) for "${data.query}" · ${data.engine}`;
+    refineBtn.classList.remove("hidden");
+  } else {
+    summary.textContent = `Showing ${data.hits.length} of ${data.total} sessions`;
+    refineBtn.classList.add("hidden");
+  }
+
+  if (!data.hits.length) {
+    list.innerHTML = `<div class="card muted" style="text-align:center;padding:2.5rem;">No matching sessions or transcript segments found. Try switching to <strong>Semantic</strong> or <strong>Ask AI</strong>.</div>`;
+    document.getElementById("pagination").innerHTML = "";
+    return;
+  }
+
+  list.innerHTML = data.hits.map(hit => {
+    const tagsHtml = (hit.tag_labels || []).slice(0, 6).map(l => `<span class="pill">${escHtml(l)}</span>`).join(" ");
+    const mediaHtml = [
+      hit.has_video ? `<span class="pill pill-accent">Video</span>` : "",
+      hit.has_audio ? `<span class="pill">Audio</span>` : "",
+    ].join(" ");
+
+    if (hit.kind === "segment") {
+      const url = `/events/${encodeURIComponent(hit.event_code)}?t=${hit.start_sec}`;
+      return `
+        <div class="result-card">
+          <div class="result-header">
+            <div>
+              <a class="result-title" href="${url}">${hit.display_title_hl || escHtml(hit.display_title)}</a>
+              <div class="result-meta">
+                <span>${escHtml(hit.event_code)}</span>
+                <span>·</span>
+                <span>${escHtml(hit.event_date || "")}</span>
+                <span>·</span>
+                <span>${escHtml(hit.session_type || "")}</span>
+                ${hit.meeting_title && hit.meeting_title !== hit.display_title ? `<span>· ${escHtml(hit.meeting_title)}</span>` : ""}
+              </div>
+            </div>
+            <div class="inline-row">
+              <a class="ts-chip" href="${url}" title="Jump to timestamp in player">▶ ${escHtml(hit.timestamp_label)}</a>
+              ${mediaHtml}
+            </div>
+          </div>
+          <div class="result-snippet">${hit.snippet_hl}</div>
+          ${tagsHtml ? `<div class="inline-row" style="margin-top:0.7rem;">${tagsHtml}</div>` : ""}
+        </div>`;
+    } else {
+      const url = `/events/${encodeURIComponent(hit.event_code)}`;
+      return `
+        <div class="result-card">
+          <div class="result-header">
+            <div>
+              <a class="result-title" href="${url}">${escHtml(hit.display_title)}</a>
+              <div class="result-meta">
+                <span>${escHtml(hit.event_code)}</span>
+                <span>·</span>
+                <span>${escHtml(hit.event_date || "")}</span>
+                <span>·</span>
+                <span>${escHtml(hit.session_type || "")}</span>
+                ${hit.duration_min ? `<span>· ${Math.round(hit.duration_min)} min</span>` : ""}
+                ${hit.is_hidden ? `<span class="pill pill-pending">Hidden</span>` : ""}
+              </div>
+            </div>
+            <div class="inline-row">${mediaHtml}</div>
+          </div>
+          ${hit.summary ? `<div class="result-snippet">${escHtml(hit.summary)}</div>` : ""}
+          ${tagsHtml ? `<div class="inline-row" style="margin-top:0.7rem;">${tagsHtml}</div>` : ""}
+        </div>`;
+    }
+  }).join("");
+
+  const pag = document.getElementById("pagination");
+  const prevDisabled = currentOffset <= 0 ? "disabled" : "";
+  const nextDisabled = currentOffset + PAGE_SIZE >= data.total ? "disabled" : "";
+  pag.innerHTML = `
+    <button class="btn btn-sm" id="prevPage" ${prevDisabled}>← Previous</button>
+    <span class="muted">Page ${Math.floor(currentOffset / PAGE_SIZE) + 1}</span>
+    <button class="btn btn-sm" id="nextPage" ${nextDisabled}>Next →</button>
+  `;
+  document.getElementById("prevPage").onclick = () => { currentOffset = Math.max(0, currentOffset - PAGE_SIZE); runSearch(); };
+  document.getElementById("nextPage").onclick = () => { currentOffset += PAGE_SIZE; runSearch(); };
+}
+
+async function runSearch() {
+  const params = new URLSearchParams({
+    q: document.getElementById("q").value.trim(),
+    session_type: selectedType,
+    tag: document.getElementById("tagFilter").value,
+    date_from: document.getElementById("dateFrom").value,
+    date_to: document.getElementById("dateTo").value,
+    mode: retrievalMode,
+    limit: PAGE_SIZE,
+    offset: currentOffset,
+  });
+  const hiddenCb = document.getElementById("includeHidden");
+  if (hiddenCb && hiddenCb.checked) params.set("include_hidden", "true");
+  const data = await apiFetch(`/api/search?${params.toString()}`);
+  renderResults(data);
+}
+
+document.getElementById("q").addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  currentOffset = 0;
+  searchTimer = setTimeout(runSearch, 280);
+});
+document.getElementById("searchBtn").addEventListener("click", () => { currentOffset = 0; runSearch(); });
+document.getElementById("tagFilter").addEventListener("change", () => { currentOffset = 0; if (uiMode === "search") runSearch(); });
+document.getElementById("dateFrom").addEventListener("change", () => { currentOffset = 0; if (uiMode === "search") runSearch(); });
+document.getElementById("dateTo").addEventListener("change", () => { currentOffset = 0; if (uiMode === "search") runSearch(); });
+const hiddenCb = document.getElementById("includeHidden");
+if (hiddenCb) hiddenCb.addEventListener("change", () => { currentOffset = 0; if (uiMode === "search") runSearch(); });
+
+document.getElementById("clearFiltersBtn").addEventListener("click", () => {
+  document.getElementById("q").value = "";
+  document.getElementById("askInput").value = "";
+  document.getElementById("tagFilter").value = "";
+  document.getElementById("dateFrom").value = "";
+  document.getElementById("dateTo").value = "";
+  selectedType = "";
+  currentOffset = 0;
+  document.querySelectorAll("#typePills button").forEach((b, i) => b.classList.toggle("active", i === 0));
+  if (uiMode === "search") runSearch();
+});
+
+document.getElementById("suggestKwBtn").onclick = () => document.getElementById("kwModal").classList.toggle("hidden");
+document.getElementById("closeKwBtn").onclick = () => document.getElementById("kwModal").classList.add("hidden");
+document.getElementById("kwForm").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/api/keyword-requests", {
+      method: "POST",
+      body: JSON.stringify({
+        keyword: document.getElementById("kwInput").value,
+        notes: document.getElementById("kwNotes").value,
+      }),
+    });
+    document.getElementById("kwInput").value = "";
+    document.getElementById("kwNotes").value = "";
+    document.getElementById("kwModal").classList.add("hidden");
+    showToast("Thank you! Topic suggestion sent to Curators.");
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+loadFacets().then(runSearch).catch(err => showToast(err.message));
+</script>
+{% endblock %}

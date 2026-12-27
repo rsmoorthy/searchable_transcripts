@@ -1,0 +1,364 @@
+{% extends "base.html" %}
+{% block title %}{{ event_code }} — {{ app_title }}{% endblock %}
+{% block content %}
+<div style="margin-bottom:0.85rem;">
+  <a href="/" class="muted">← Back to Search</a>
+</div>
+
+<div id="sessionRoot" class="session-grid">
+  <!-- Left Column: Media Player, Metadata, Tags, Chapters -->
+  <div class="player-sticky">
+    <div class="card">
+      <div class="inline-row" style="justify-content:space-between;margin-bottom:0.65rem;">
+        <strong id="evCode">{{ event_code }}</strong>
+        <div class="inline-row" id="mediaSwitcher"></div>
+      </div>
+
+      <div id="playerContainer"></div>
+
+      <h2 id="evTitle" style="margin:0.85rem 0 0.25rem;font-size:1.15rem;">Loading...</h2>
+      <div id="evMeta" class="muted" style="margin-bottom:0.6rem;"></div>
+      <p id="evSummary" style="font-size:0.9rem;margin:0.5rem 0;"></p>
+      <p id="evNotes" class="muted" style="font-size:0.82rem;margin:0.35rem 0;"></p>
+    </div>
+
+    <!-- Chapters (LLM or Curated) -->
+    <div id="chaptersCard" class="card hidden">
+      <strong style="display:block;margin-bottom:0.5rem;">Chapters &amp; Key Moments</strong>
+      <div id="chaptersList" class="form-grid" style="gap:0.4rem;"></div>
+    </div>
+
+    <!-- Tags & Community Tagging -->
+    <div class="card">
+      <strong style="display:block;margin-bottom:0.5rem;">Tags</strong>
+      <div id="tagsList" class="inline-row" style="margin-bottom:0.85rem;"></div>
+
+      <form id="addTagForm" class="form-grid">
+        <div class="inline-row">
+          <select id="tagSelect" style="flex:1;">
+            <option value="">Pick an official topic or type custom below...</option>
+          </select>
+        </div>
+        <input type="text" id="customTagInput" placeholder="Or type a new tag / keyword..." />
+        <label class="inline-row muted" style="font-size:0.82rem;cursor:pointer;">
+          <input type="checkbox" id="attachTimestamp" style="width:auto;" />
+          Attach to current player time (<span id="currentTimeDisplay">00:00:00</span>)
+        </label>
+        <div class="inline-row">
+          <button type="submit" class="btn btn-primary btn-sm">Add Tag</button>
+          <button type="button" class="btn btn-sm" id="suggestTopicSessionBtn">Suggest for Re-classification</button>
+        </div>
+      </form>
+    </div>
+
+    {% if user.is_curator %}
+    <!-- Curator Quick Edit -->
+    <div class="card">
+      <strong style="display:block;margin-bottom:0.5rem;">Curator Controls</strong>
+      <form id="curatorEditForm" class="form-grid">
+        <label class="muted">Display Title
+          <input type="text" id="editCuratedTitle" />
+        </label>
+        <label class="muted">Summary / Description
+          <textarea id="editDescription" rows="3"></textarea>
+        </label>
+        <label class="inline-row muted" style="cursor:pointer;">
+          <input type="checkbox" id="editHidden" style="width:auto;" /> Hide from default search (admin/false-start)
+        </label>
+        <div class="inline-row">
+          <button type="submit" class="btn btn-primary btn-sm">Save Metadata</button>
+          <button type="button" class="btn btn-sm" id="classifyOneBtn">Run LLM Classification</button>
+        </div>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- Right Column: Interactive Timestamped Transcript -->
+  <div class="card">
+    <div class="inline-row" style="justify-content:space-between;margin-bottom:0.85rem;">
+      <strong>Transcript</strong>
+      <input
+        type="search"
+        id="inTranscriptFilter"
+        placeholder="Filter within this transcript..."
+        style="max-width:280px;"
+      />
+    </div>
+    <div id="transcriptBody">Loading transcript...</div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const EVENT_CODE = {{ event_code | tojson }};
+const INITIAL_START_T = {{ start_t | tojson }};
+const IS_CURATOR = {{ user.is_curator | tojson }};
+
+let sessionData = null;
+let activeMediaEl = null;
+let currentMode = "video";
+
+function fmtSec(sec) {
+  sec = Math.max(0, Math.floor(sec || 0));
+  const h = String(Math.floor(sec / 3600)).padStart(2, "0");
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `${h}:${m}:${s}`;
+}
+
+function seekTo(sec, autoplay = true) {
+  if (!activeMediaEl) return;
+  const target = Math.max(0, Number(sec) || 0);
+  const doSeek = () => {
+    activeMediaEl.currentTime = target;
+    if (autoplay) activeMediaEl.play().catch(() => {});
+  };
+  if (activeMediaEl.readyState >= 1) {
+    doSeek();
+  } else {
+    activeMediaEl.addEventListener("loadedmetadata", doSeek, { once: true });
+    activeMediaEl.load();
+  }
+}
+
+function mountPlayer(mode, startSec = 0) {
+  currentMode = mode;
+  const ev = sessionData.event;
+  const container = document.getElementById("playerContainer");
+  const prevTime = activeMediaEl ? activeMediaEl.currentTime : startSec;
+
+  if (mode === "video" && ev.video_streamable) {
+    container.innerHTML = `<video id="mediaPlayer" controls preload="metadata" src="/api/media/${encodeURIComponent(EVENT_CODE)}/video"></video>`;
+  } else if (mode === "audio" && ev.audio_streamable) {
+    container.innerHTML = `<audio id="mediaPlayer" controls preload="metadata" src="/api/media/${encodeURIComponent(EVENT_CODE)}/audio"></audio>`;
+  } else if (ev.video_drive_url) {
+    container.innerHTML = `
+      <div class="muted" style="padding:0.75rem;background:var(--surface-muted);border-radius:8px;">
+        Video is a Google native format and cannot stream directly.
+        <a href="${escHtml(ev.video_drive_url)}" target="_blank" rel="noopener">Open in Google Drive ↗</a>
+      </div>`;
+    activeMediaEl = null;
+    return;
+  } else {
+    container.innerHTML = `<div class="muted">No audio or video attached to this session.</div>`;
+    activeMediaEl = null;
+    return;
+  }
+
+  activeMediaEl = document.getElementById("mediaPlayer");
+  activeMediaEl.addEventListener("timeupdate", () => {
+    const t = activeMediaEl.currentTime || 0;
+    document.getElementById("currentTimeDisplay").textContent = fmtSec(t);
+    highlightActiveSegment(t);
+  });
+
+  if (prevTime > 0) {
+    seekTo(prevTime, false);
+  }
+}
+
+function highlightActiveSegment(curSec) {
+  const segs = document.querySelectorAll(".segment-item");
+  let activeEl = null;
+  segs.forEach(el => {
+    const st = Number(el.dataset.start);
+    const en = el.dataset.end ? Number(el.dataset.end) : Infinity;
+    const isAct = curSec >= st && curSec < en;
+    el.classList.toggle("active", isAct);
+    if (isAct) activeEl = el;
+  });
+}
+
+function renderTags() {
+  const el = document.getElementById("tagsList");
+  const tags = sessionData.tags || [];
+  if (!tags.length) {
+    el.innerHTML = `<span class="muted">No tags yet.</span>`;
+    return;
+  }
+  el.innerHTML = tags.map(t => {
+    const cls = t.status === "pending" ? "pill pill-pending" : (t.is_pinned ? "pill pill-pinned" : "pill");
+    const tsBtn = t.timestamp_sec !== null && t.timestamp_sec !== undefined
+      ? `<button class="ts-chip" style="padding:0.05rem 0.35rem;font-size:0.72rem;" onclick="seekTo(${t.timestamp_sec})">${fmtSec(t.timestamp_sec)}</button>`
+      : "";
+    const curatorBtns = IS_CURATOR ? `
+      ${t.status === "pending" ? `<button class="btn btn-sm" style="padding:0 0.3rem;font-size:0.7rem;" title="Approve" onclick="approveTag(${t.id})">✓</button>` : ""}
+      <button class="btn btn-sm" style="padding:0 0.3rem;font-size:0.7rem;" title="${t.is_pinned ? 'Unpin' : 'Pin (protect from LLM overwrite)'}" onclick="togglePin(${t.id}, ${t.is_pinned ? 'false' : 'true'})">${t.is_pinned ? '★' : '☆'}</button>
+      <button class="btn btn-sm" style="padding:0 0.3rem;font-size:0.7rem;color:var(--danger);" title="Remove" onclick="deleteTag(${t.id})">×</button>
+    ` : "";
+    return `<span class="${cls}" title="Source: ${escHtml(t.source)} (${escHtml(t.status)})">${escHtml(t.tag_label)} ${tsBtn} ${curatorBtns}</span>`;
+  }).join("");
+}
+
+function renderTranscript(filterText = "") {
+  const body = document.getElementById("transcriptBody");
+  const needle = filterText.trim().toLowerCase();
+  const segs = (sessionData.segments || []).filter(s =>
+    !needle || s.clean_text.toLowerCase().includes(needle)
+  );
+  if (!segs.length) {
+    body.innerHTML = `<div class="muted">No matching transcript lines.</div>`;
+    return;
+  }
+  body.innerHTML = segs.map(s => {
+    let textHtml = escHtml(s.clean_text);
+    if (needle) {
+      const re = new RegExp(needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+      textHtml = textHtml.replace(re, m => `<mark>${m}</mark>`);
+    }
+    return `
+      <div class="segment-item" data-start="${s.start_sec}" data-end="${s.end_sec ?? ''}">
+        <div>
+          <button class="ts-chip" onclick="seekTo(${s.start_sec})">${escHtml(s.timestamp_label)}</button>
+        </div>
+        <div class="segment-text">${textHtml}</div>
+      </div>`;
+  }).join("");
+}
+
+async function loadSession() {
+  sessionData = await apiFetch(`/api/events/${encodeURIComponent(EVENT_CODE)}`);
+  const ev = sessionData.event;
+  document.title = `${ev.display_title} — {{ app_title }}`;
+  document.getElementById("evTitle").textContent = ev.display_title;
+  document.getElementById("evMeta").textContent = [
+    ev.event_date,
+    ev.session_type,
+    ev.duration_min ? `${Math.round(ev.duration_min)} min` : null,
+    ev.meeting_title && ev.meeting_title !== ev.display_title ? ev.meeting_title : null,
+  ].filter(Boolean).join(" · ");
+  document.getElementById("evSummary").textContent = ev.summary || ev.description || "";
+  document.getElementById("evNotes").textContent = ev.notes ? `Notes: ${ev.notes}` : "";
+
+  // Media switcher buttons
+  const sw = document.getElementById("mediaSwitcher");
+  const btns = [];
+  if (ev.video_streamable) btns.push(`<button class="btn btn-sm" id="btnVideo">Video</button>`);
+  if (ev.audio_streamable) btns.push(`<button class="btn btn-sm" id="btnAudio">Audio</button>`);
+  sw.innerHTML = btns.join("");
+  if (ev.video_streamable) {
+    document.getElementById("btnVideo").onclick = () => mountPlayer("video");
+  }
+  if (ev.audio_streamable) {
+    document.getElementById("btnAudio").onclick = () => mountPlayer("audio");
+  }
+  const initialMode = ev.video_streamable ? "video" : "audio";
+  mountPlayer(initialMode, INITIAL_START_T);
+
+  // Chapters
+  const chCard = document.getElementById("chaptersCard");
+  if (ev.chapters && ev.chapters.length) {
+    chCard.classList.remove("hidden");
+    document.getElementById("chaptersList").innerHTML = ev.chapters.map(c => `
+      <div class="inline-row">
+        <button class="ts-chip" onclick="seekTo(${c.timestamp_sec})">${escHtml(c.timestamp_label || fmtSec(c.timestamp_sec))}</button>
+        <span style="font-size:0.88rem;">${escHtml(c.title)}</span>
+      </div>`).join("");
+  }
+
+  // Taxonomy select
+  const sel = document.getElementById("tagSelect");
+  sel.innerHTML = `<option value="">Pick an official topic or type custom below...</option>` +
+    (sessionData.taxonomy || []).map(t => `<option value="${escHtml(t.slug)}">${escHtml(t.label)}</option>`).join("");
+
+  renderTags();
+  renderTranscript();
+
+  if (IS_CURATOR) {
+    document.getElementById("editCuratedTitle").value = ev.curated_title || "";
+    document.getElementById("editDescription").value = ev.description || ev.summary || "";
+    document.getElementById("editHidden").checked = Boolean(ev.is_hidden);
+  }
+}
+
+document.getElementById("inTranscriptFilter").addEventListener("input", (e) => renderTranscript(e.target.value));
+
+document.getElementById("addTagForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const sel = document.getElementById("tagSelect");
+  const custom = document.getElementById("customTagInput").value.trim();
+  const tag_slug = sel.value || null;
+  const tag_label = custom || (sel.selectedIndex > 0 ? sel.options[sel.selectedIndex].text : "");
+  if (!tag_label) { showToast("Select a topic or enter a custom tag."); return; }
+  const attachTs = document.getElementById("attachTimestamp").checked;
+  const timestamp_sec = attachTs && activeMediaEl ? Math.floor(activeMediaEl.currentTime || 0) : null;
+  try {
+    const res = await apiFetch(`/api/events/${encodeURIComponent(EVENT_CODE)}/tags`, {
+      method: "POST",
+      body: JSON.stringify({ tag_slug, tag_label, timestamp_sec }),
+    });
+    document.getElementById("customTagInput").value = "";
+    sel.value = "";
+    showToast(res.status === "pending" ? "Tag submitted for curator review." : "Tag added!");
+    await loadSession();
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+document.getElementById("suggestTopicSessionBtn").onclick = async () => {
+  const kw = prompt("Enter a topic or keyword to suggest for re-classifying talks:");
+  if (!kw || !kw.trim()) return;
+  try {
+    await apiFetch("/api/keyword-requests", {
+      method: "POST",
+      body: JSON.stringify({ keyword: kw.trim(), event_code: EVENT_CODE }),
+    });
+    showToast("Keyword suggestion submitted!");
+  } catch (err) {
+    showToast(err.message);
+  }
+};
+
+async function approveTag(id) {
+  await apiFetch(`/api/event-tags/${id}`, { method: "PATCH", body: JSON.stringify({ status: "approved", is_pinned: true }) });
+  showToast("Tag approved & pinned.");
+  await loadSession();
+}
+async function togglePin(id, isPinned) {
+  await apiFetch(`/api/event-tags/${id}`, { method: "PATCH", body: JSON.stringify({ is_pinned: isPinned }) });
+  await loadSession();
+}
+async function deleteTag(id) {
+  await apiFetch(`/api/event-tags/${id}`, { method: "DELETE" });
+  showToast("Tag removed.");
+  await loadSession();
+}
+
+if (IS_CURATOR) {
+  document.getElementById("curatorEditForm").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await apiFetch(`/api/events/${encodeURIComponent(EVENT_CODE)}`, {
+        method: "PATCH",
+        body: JSON.stringify({
+          curated_title: document.getElementById("editCuratedTitle").value,
+          description: document.getElementById("editDescription").value,
+          is_hidden: document.getElementById("editHidden").checked,
+        }),
+      });
+      showToast("Session metadata updated.");
+      await loadSession();
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+
+  document.getElementById("classifyOneBtn").onclick = async () => {
+    try {
+      await apiFetch("/api/classify", {
+        method: "POST",
+        body: JSON.stringify({ scope: "event", event_code: EVENT_CODE }),
+      });
+      showToast("LLM classification queued! Refresh in a few seconds.");
+    } catch (err) {
+      showToast(err.message);
+    }
+  };
+}
+
+loadSession().catch(err => showToast(err.message));
+</script>
+{% endblock %}

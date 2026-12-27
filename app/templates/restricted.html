@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Restricted Access — {{ app_title }}{% endblock %}
+{% block content %}
+<div class="card auth-center">
+  <h1 style="margin-top:0;color:var(--danger);">Restricted Access</h1>
+  <p style="margin:0.75rem 0 1.25rem;">
+    You are signed in as <strong>{{ user.email }}</strong>, but no access role has been assigned to your account yet.
+  </p>
+  <p class="muted" style="margin-bottom:1.5rem;">
+    Please contact an administrator to assign you a role (Reader, Curator, or Admin).
+  </p>
+  <a href="/auth/logout" class="btn">Sign out</a>
+</div>
+{% endblock %}

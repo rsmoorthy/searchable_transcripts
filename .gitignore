@@ -1,0 +1,17 @@
+# Secrets and credentials
+secrets/
+*.key.json
+*service-account*.json
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local caches / temporary data
+cache/
+data/

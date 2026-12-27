@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="classic">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}{{ app_title }}{% endblock %}</title>
+  <link rel="icon" href="https://maunayogam.org/favicon.ico" />
+  <script>
+    (function () {
+      const saved = localStorage.getItem("mt_theme");
+      if (saved === "classic" || saved === "dark" || saved === "light") {
+        document.documentElement.setAttribute("data-theme", saved);
+      } else {
+        document.documentElement.setAttribute("data-theme", "classic");
+      }
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a href="/" class="brand">
+        <img src="https://maunayogam.org/favicon.ico" alt="MaunaYogam" class="brand-logo" />
+        <span>{{ app_title }}</span>
+      </a>
+
+      {% if user and user.is_authorized %}
+      <nav class="nav-links">
+        <a href="/" class="{% if request.url.path == '/' %}active{% endif %}">Search &amp; Ask AI</a>
+        {% if user.is_curator %}
+        <a href="/curator" class="{% if request.url.path.startswith('/curator') %}active{% endif %}">Curator</a>
+        {% endif %}
+        {% if user.is_admin %}
+        <a href="/admin" class="{% if request.url.path.startswith('/admin') %}active{% endif %}">Admin</a>
+        {% endif %}
+      </nav>
+      {% endif %}
+
+      <div class="topbar-right">
+        <div class="theme-switcher" role="group" aria-label="Color theme">
+          <button type="button" class="theme-btn" data-theme-choice="classic">Classic</button>
+          <button type="button" class="theme-btn" data-theme-choice="dark">Dark</button>
+          <button type="button" class="theme-btn" data-theme-choice="light">Light</button>
+        </div>
+
+        {% if user and user.is_authorized %}
+        <div class="user-menu">
+          <span class="muted" style="max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">{{ user.email }}</span>
+          <span class="role-badge role-{{ user.role }}">{{ user.role }}</span>
+          <a href="/auth/logout" class="btn btn-sm">Sign out</a>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+
+  <div id="toast" class="toast"></div>
+  <script>
+    function applyTheme(theme) {
+      if (theme !== "classic" && theme !== "dark" && theme !== "light") theme = "classic";
+      document.documentElement.setAttribute("data-theme", theme);
+      localStorage.setItem("mt_theme", theme);
+      document.querySelectorAll(".theme-switcher [data-theme-choice]").forEach(btn => {
+        btn.classList.toggle("active", btn.dataset.themeChoice === theme);
+      });
+    }
+    document.querySelectorAll(".theme-switcher [data-theme-choice]").forEach(btn => {
+      btn.addEventListener("click", () => applyTheme(btn.dataset.themeChoice));
+    });
+    applyTheme(document.documentElement.getAttribute("data-theme") || "classic");
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => { el.style.display = "none"; }, 3400);
+    }
+
+    function escHtml(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => (
+        {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
+      ));
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const res = await fetch(url, {
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        ...opts,
+      });
+      if (!res.ok) {
+        let msg = `Request failed (${res.status})`;
+        try {
+          const data = await res.json();
+          msg = data.detail || msg;
+        } catch {}
+        throw new Error(msg);
+      }
+      return res.json();
+    }
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

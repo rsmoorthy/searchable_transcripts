@@ -1,0 +1,26 @@
+services:
+  litellm:
+    build: .
+    container_name: litellm
+    restart: unless-stopped
+    # No host ports exposed; sibling containers on the Compose network reach it at http://litellm:4000/v1
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - litellm_data:/data
+    networks:
+      - my
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  litellm_data:
+
+networks:
+  my:
+    driver: bridge

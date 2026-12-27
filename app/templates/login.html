@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Sign In — {{ app_title }}{% endblock %}
+{% block content %}
+<div class="card auth-center" style="margin-bottom:1.5rem;">
+  <h1 style="margin-top:0;">{{ app_title }}</h1>
+  <p class="muted" style="margin-bottom:1.5rem;">
+    Searchable transcripts and synced audio/video sessions. Sign in with your Google account to continue.
+  </p>
+  {% if request.query_params.get('error') %}
+  <p style="color:var(--danger);font-size:0.88rem;margin-bottom:1rem;">
+    Sign-in error: {{ request.query_params.get('error') }}
+  </p>
+  {% endif %}
+  {% if oauth_configured %}
+  <a href="/auth/google" class="btn btn-primary" style="width:100%;padding:0.75rem;">
+    Sign in with Google
+  </a>
+  {% else %}
+  <div style="background:var(--accent-soft);padding:0.9rem;border-radius:8px;font-size:0.86rem;text-align:left;">
+    <strong>Google Sign-In not configured yet.</strong><br/>
+    Follow <code>docs/google-auth-setup.md</code> and set <code>GOOGLE_OAUTH_CLIENT_ID</code> and
+    <code>GOOGLE_OAUTH_CLIENT_SECRET</code> in your <code>.env</code> file.
+  </div>
+  {% endif %}
+</div>
+
+<img
+  src="https://static.wixstatic.com/media/c33b0e_6842ea58ddf04c619ddd481542d3ec87~mv2.png"
+  alt="MaunaYogam"
+  class="login-artwork"
+/>
+{% endblock %}

@@ -1,0 +1,275 @@
+{% extends "base.html" %}
+{% block title %}Curator Workbench — {{ app_title }}{% endblock %}
+{% block content %}
+<h1 style="margin-top:0;font-size:1.4rem;">Curator Workbench</h1>
+
+<div class="tabs">
+  <button class="tab-btn active" data-tab="pending">Pending Community Tags</button>
+  <button class="tab-btn" data-tab="keywords">Interested Keywords</button>
+  <button class="tab-btn" data-tab="taxonomy">Official Taxonomy</button>
+  <button class="tab-btn" data-tab="glossary">Multilingual Glossary</button>
+  <button class="tab-btn" data-tab="llm">LLM Re-Classification</button>
+</div>
+
+<!-- Tab 1: Pending Community Tags -->
+<section id="tab-pending" class="card">
+  <h3 style="margin-top:0;">Pending Community Tags</h3>
+  <div id="pendingTagsContainer">Loading...</div>
+</section>
+
+<!-- Tab 2: Keyword Requests -->
+<section id="tab-keywords" class="card hidden">
+  <h3 style="margin-top:0;">Interested Keywords &amp; LLM Topic Suggestions</h3>
+  <p class="muted">Promote suggestions into the Official Taxonomy (with optional Sanskrit/Hindi/Tamil synonyms), then run LLM Re-classification to tag matching talks across the corpus.</p>
+  <div id="keywordsContainer">Loading...</div>
+</section>
+
+<!-- Tab 3: Taxonomy -->
+<section id="tab-taxonomy" class="card hidden">
+  <h3 style="margin-top:0;">Official Topic Taxonomy</h3>
+  <form id="addTaxForm" class="inline-row" style="margin-bottom:1rem;">
+    <input type="text" id="taxLabel" placeholder="New Topic Label (e.g., Karma & Free Will)" style="flex:2;" required />
+    <select id="taxCat" style="flex:1;">
+      <option value="topic">topic</option>
+      <option value="scripture">scripture</option>
+      <option value="practice">practice</option>
+      <option value="story">story</option>
+      <option value="series">series</option>
+    </select>
+    <input type="text" id="taxDesc" placeholder="Description for LLM & curators..." style="flex:2;" />
+    <button type="submit" class="btn btn-primary btn-sm">Add Topic</button>
+  </form>
+  <div id="taxonomyContainer">Loading...</div>
+</section>
+
+<!-- Tab 4: Glossary -->
+<section id="tab-glossary" class="card hidden">
+  <h3 style="margin-top:0;">Multilingual Glossary &amp; Search Synonyms</h3>
+  <p class="muted">Every update here immediately syncs to Meilisearch synonyms and is injected into future LLM classification prompts.</p>
+  <form id="addGlossForm" class="inline-row" style="margin-bottom:1rem;">
+    <input type="text" id="glossCanonical" placeholder="Canonical term (e.g., shanti)" style="flex:1;" required />
+    <input type="text" id="glossVariants" placeholder="Comma-separated variants (e.g., shantam, prashantam, vishwantam, peace)" style="flex:2;" required />
+    <input type="text" id="glossLang" placeholder="Language (sanskrit/tamil/hindi)" value="sanskrit" style="max-width:140px;" />
+    <button type="submit" class="btn btn-primary btn-sm">Save Term</button>
+  </form>
+  <div id="glossaryContainer">Loading...</div>
+</section>
+
+<!-- Tab 5: LLM Re-Classification -->
+<section id="tab-llm" class="card hidden">
+  <h3 style="margin-top:0;">LLM Classification &amp; Re-Classification</h3>
+  <p class="muted">Uses your configured LiteLLM proxy. Human-verified and pinned tags are never overwritten.</p>
+  <div class="inline-row" style="margin-bottom:1rem;">
+    <button class="btn btn-primary" id="classifyUnclassifiedBtn">Classify Unclassified Sessions</button>
+    <button class="btn" id="classifyAllBtn">Re-classify All Visible Sessions</button>
+    <button class="btn btn-sm" id="refreshJobsBtn">Refresh Jobs</button>
+  </div>
+  <div id="jobsContainer">Loading...</div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    const target = btn.dataset.tab;
+    document.querySelectorAll("section[id^='tab-']").forEach(sec => {
+      sec.classList.toggle("hidden", sec.id !== `tab-${target}`);
+    });
+  };
+});
+
+async function loadPendingTags() {
+  const data = await apiFetch("/api/curator/pending-tags");
+  const el = document.getElementById("pendingTagsContainer");
+  if (!data.items.length) {
+    el.innerHTML = `<p class="muted">No pending community tags.</p>`;
+    return;
+  }
+  el.innerHTML = `<table><thead><tr><th>Session</th><th>Tag</th><th>By</th><th>Actions</th></tr></thead><tbody>` +
+    data.items.map(t => `
+      <tr>
+        <td><a href="/events/${encodeURIComponent(t.event_code)}">${escHtml(t.event_code)}</a> · ${escHtml(t.curated_title || t.meeting_title || "")}</td>
+        <td><strong>${escHtml(t.tag_label)}</strong></td>
+        <td class="muted">${escHtml(t.created_by)}</td>
+        <td class="inline-row">
+          <button class="btn btn-primary btn-sm" onclick="curApproveTag(${t.id})">Approve &amp; Pin</button>
+          <button class="btn btn-danger btn-sm" onclick="curDeleteTag(${t.id})">Reject</button>
+        </td>
+      </tr>`).join("") + `</tbody></table>`;
+}
+
+async function curApproveTag(id) {
+  await apiFetch(`/api/event-tags/${id}`, { method: "PATCH", body: JSON.stringify({ status: "approved", is_pinned: true }) });
+  showToast("Tag approved.");
+  loadPendingTags();
+}
+async function curDeleteTag(id) {
+  await apiFetch(`/api/event-tags/${id}`, { method: "DELETE" });
+  showToast("Tag rejected.");
+  loadPendingTags();
+}
+
+async function loadKeywords() {
+  const data = await apiFetch("/api/keyword-requests");
+  const el = document.getElementById("keywordsContainer");
+  if (!data.items.length) {
+    el.innerHTML = `<p class="muted">No keyword suggestions yet.</p>`;
+    return;
+  }
+  el.innerHTML = `<table><thead><tr><th>Keyword / Topic</th><th>Notes</th><th>Requested By</th><th>Status</th><th>Actions</th></tr></thead><tbody>` +
+    data.items.map(k => `
+      <tr>
+        <td><strong>${escHtml(k.keyword)}</strong>${k.event_code ? ` <a class="muted" href="/events/${encodeURIComponent(k.event_code)}">(${escHtml(k.event_code)})</a>` : ""}</td>
+        <td>${escHtml(k.notes || "")}</td>
+        <td class="muted">${escHtml(k.requested_by)}</td>
+        <td><span class="pill">${escHtml(k.status)}</span></td>
+        <td class="inline-row">
+          ${k.status === "pending" ? `
+            <button class="btn btn-primary btn-sm" data-keyword="${escHtml(k.keyword)}" onclick="promoteKw(${k.id}, this.dataset.keyword)">Promote to Taxonomy</button>
+            <button class="btn btn-sm" onclick="dismissKw(${k.id})">Dismiss</button>
+          ` : `<span class="muted">${escHtml(k.promoted_tag_slug || "")}</span>`}
+        </td>
+      </tr>`).join("") + `</tbody></table>`;
+}
+
+async function promoteKw(id, defaultLabel) {
+  const variantsRaw = prompt(`Promote "${defaultLabel}" to Official Taxonomy.\nOptional comma-separated Sanskrit/Hindi/Tamil synonyms (leave blank for none):`, "");
+  if (variantsRaw === null) return;
+  const glossary_variants = variantsRaw.split(",").map(s => s.trim()).filter(Boolean);
+  await apiFetch(`/api/keyword-requests/${id}/promote`, {
+    method: "POST",
+    body: JSON.stringify({ label: defaultLabel, glossary_variants }),
+  });
+  showToast("Promoted to Official Taxonomy!");
+  loadKeywords();
+  loadTaxonomy();
+  loadGlossary();
+}
+
+async function dismissKw(id) {
+  await apiFetch(`/api/keyword-requests/${id}/dismiss`, { method: "POST" });
+  showToast("Dismissed.");
+  loadKeywords();
+}
+
+async function loadTaxonomy() {
+  const data = await apiFetch("/api/taxonomy");
+  const el = document.getElementById("taxonomyContainer");
+  el.innerHTML = `<table><thead><tr><th>Label</th><th>Slug</th><th>Category</th><th>Description</th><th>Status</th><th>Action</th></tr></thead><tbody>` +
+    data.items.map(t => `
+      <tr>
+        <td><strong>${escHtml(t.label)}</strong></td>
+        <td><code>${escHtml(t.slug)}</code></td>
+        <td>${escHtml(t.category)}</td>
+        <td class="muted">${escHtml(t.description || "")}</td>
+        <td><span class="pill">${escHtml(t.status)}</span></td>
+        <td>
+          <button class="btn btn-sm" onclick="toggleTaxStatus(${t.id}, '${t.status === 'active' ? 'archived' : 'active'}')">
+            ${t.status === "active" ? "Archive" : "Activate"}
+          </button>
+        </td>
+      </tr>`).join("") + `</tbody></table>`;
+}
+
+async function toggleTaxStatus(id, status) {
+  await apiFetch(`/api/taxonomy/${id}`, { method: "PATCH", body: JSON.stringify({ status }) });
+  loadTaxonomy();
+}
+
+document.getElementById("addTaxForm").onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await apiFetch("/api/taxonomy", {
+      method: "POST",
+      body: JSON.stringify({
+        label: document.getElementById("taxLabel").value,
+        category: document.getElementById("taxCat").value,
+        description: document.getElementById("taxDesc").value,
+      }),
+    });
+    document.getElementById("taxLabel").value = "";
+    document.getElementById("taxDesc").value = "";
+    showToast("Taxonomy topic added.");
+    loadTaxonomy();
+  } catch (err) { showToast(err.message); }
+};
+
+async function loadGlossary() {
+  const data = await apiFetch("/api/glossary");
+  const el = document.getElementById("glossaryContainer");
+  el.innerHTML = `<table><thead><tr><th>Canonical</th><th>Variants / Aliases</th><th>Language</th><th>Action</th></tr></thead><tbody>` +
+    data.items.map(g => `
+      <tr>
+        <td><strong>${escHtml(g.canonical)}</strong></td>
+        <td>${(g.variants || []).map(v => `<span class="pill">${escHtml(v)}</span>`).join(" ")}</td>
+        <td class="muted">${escHtml(g.language_hint || "")}</td>
+        <td><button class="btn btn-danger btn-sm" onclick="deleteGloss(${g.id})">Delete</button></td>
+      </tr>`).join("") + `</tbody></table>`;
+}
+
+document.getElementById("addGlossForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const variants = document.getElementById("glossVariants").value.split(",").map(s => s.trim()).filter(Boolean);
+  const res = await apiFetch("/api/glossary", {
+    method: "POST",
+    body: JSON.stringify({
+      canonical: document.getElementById("glossCanonical").value,
+      variants,
+      language_hint: document.getElementById("glossLang").value,
+    }),
+  });
+  document.getElementById("glossCanonical").value = "";
+  document.getElementById("glossVariants").value = "";
+  showToast(res.synonyms_synced ? "Glossary saved & synced to Meilisearch!" : "Glossary saved.");
+  loadGlossary();
+};
+
+async function deleteGloss(id) {
+  await apiFetch(`/api/glossary/${id}`, { method: "DELETE" });
+  showToast("Glossary entry deleted & synonyms synced.");
+  loadGlossary();
+}
+
+async function loadJobs() {
+  const data = await apiFetch("/api/classify/jobs");
+  const el = document.getElementById("jobsContainer");
+  if (!data.items.length) {
+    el.innerHTML = `<p class="muted">No classification jobs run yet.</p>`;
+    return;
+  }
+  el.innerHTML = `<table><thead><tr><th>ID</th><th>Scope</th><th>Model</th><th>Status</th><th>Processed / Failed</th><th>Tokens (in/out)</th><th>Started</th></tr></thead><tbody>` +
+    data.items.map(j => `
+      <tr>
+        <td>#${j.id}</td>
+        <td><code>${escHtml(j.scope)}</code></td>
+        <td><code>${escHtml(j.model)}</code></td>
+        <td><span class="pill">${escHtml(j.status)}</span>${j.error ? `<div class="muted" style="color:var(--danger);max-width:260px;">${escHtml(j.error)}</div>` : ""}</td>
+        <td>${j.events_processed} / ${j.events_failed}</td>
+        <td>${j.prompt_tokens.toLocaleString()} / ${j.completion_tokens.toLocaleString()}</td>
+        <td class="muted">${escHtml(j.started_at)}</td>
+      </tr>`).join("") + `</tbody></table>`;
+}
+
+document.getElementById("classifyUnclassifiedBtn").onclick = async () => {
+  await apiFetch("/api/classify", { method: "POST", body: JSON.stringify({ scope: "unclassified" }) });
+  showToast("Classification queued for unclassified sessions.");
+  setTimeout(loadJobs, 800);
+};
+document.getElementById("classifyAllBtn").onclick = async () => {
+  if (!confirm("Re-classify all visible sessions? Human-verified and pinned tags will be preserved.")) return;
+  await apiFetch("/api/classify", { method: "POST", body: JSON.stringify({ scope: "all" }) });
+  showToast("Full corpus re-classification queued.");
+  setTimeout(loadJobs, 800);
+};
+document.getElementById("refreshJobsBtn").onclick = loadJobs;
+
+loadPendingTags();
+loadKeywords();
+loadTaxonomy();
+loadGlossary();
+loadJobs();
+</script>
+{% endblock %}
