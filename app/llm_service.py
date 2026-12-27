@@ -36,7 +36,48 @@ def _extract_json_object(raw: str) -> dict[str, Any]:
     end = raw.rfind("}")
     if start == -1 or end == -1 or end <= start:
         raise ValueError("LLM response did not contain a valid JSON object")
-    return json.loads(raw[start : end + 1])
+    candidate = raw[start : end + 1]
+
+    # 1. Fast path: strictly valid JSON
+    try:
+        parsed = json.loads(candidate)
+        if isinstance(parsed, dict):
+            return parsed
+    except json.JSONDecodeError as first_err:
+        # 2. Lightweight stdlib repair (trailing commas + missing commas between lines/objects)
+        repaired = re.sub(r",(\s*[}\]])", r"\1", candidate)
+        repaired = re.sub(
+            r"(\}|\]|\"|\d|true|false|null)\s*\n(\s*[\{\"\[])",
+            r"\1,\n\2",
+            repaired,
+        )
+        try:
+            parsed = json.loads(repaired)
+            if isinstance(parsed, dict):
+                logger.info("Repaired minor LLM JSON syntax issue via stdlib pass")
+                return parsed
+        except json.JSONDecodeError:
+            pass
+
+        # 3. Full json-repair fallback (handles unescaped inner quotes, missing commas, etc.)
+        try:
+            import json_repair  # type: ignore
+
+            parsed = json_repair.loads(candidate)
+            if isinstance(parsed, dict):
+                logger.info("Repaired malformed LLM JSON via json-repair")
+                return parsed
+        except ImportError:
+            pass
+        except Exception as repair_exc:
+            logger.warning("json-repair failed: %s", repair_exc)
+
+        pos = getattr(first_err, "pos", 0)
+        snippet = candidate[max(0, pos - 90) : min(len(candidate), pos + 90)]
+        logger.warning("Malformed LLM JSON around pos %s: %r", pos, snippet)
+        raise first_err
+
+    raise ValueError("LLM response JSON root must be an object")
 
 
 def _build_classification_prompt(
@@ -97,6 +138,7 @@ Rules:
 - Provide 3 to 8 `chapters` if the transcript has timestamps; otherwise empty array [].
 - Provide 0 to 3 `new_tag_suggestions` ONLY for notable recurring stories/scriptures/themes not yet in taxonomy.
 - Provide 0 to 3 `new_glossary_candidates` ONLY for Indian-language terms with notable Whisper spelling errors.
+- Return strictly valid RFC 8259 JSON only. Never put double quotes inside string values (use single quotes '...' instead), and never include comments or trailing commas.
 
 EVENT METADATA:
 - Event Code: {event['event_code']}
@@ -155,65 +197,98 @@ def classify_single_event(
     if settings.litellm_api_key:
         headers["Authorization"] = f"Bearer {settings.litellm_api_key}"
 
-    payload = {
-        "model": chosen_model,
-        "temperature": 0.2,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
+    def _call_llm(messages: list[dict[str, str]], temperature: float) -> tuple[dict[str, Any], dict[str, Any]]:
+        payload = {
+            "model": chosen_model,
+            "temperature": temperature,
+            "response_format": {"type": "json_object"},
+            "messages": messages,
+        }
+        backoff_delays = (5, 15, 30)
+        data = None
+        last_err: Exception | None = None
+        with httpx.Client(timeout=120.0) as client:
+            for attempt in range(len(backoff_delays) + 1):
+                try:
+                    resp = client.post(
+                        f"{settings.litellm_base_url}/chat/completions",
+                        headers=headers,
+                        json=payload,
+                    )
+                except (httpx.TimeoutException, httpx.NetworkError) as exc:
+                    last_err = exc
+                    if attempt < len(backoff_delays):
+                        wait_s = backoff_delays[attempt]
+                        logger.warning(
+                            "LLM network/timeout for %s, retrying in %ds: %s",
+                            event_code,
+                            wait_s,
+                            exc,
+                        )
+                        time.sleep(wait_s)
+                        continue
+                    raise RuntimeError(f"LiteLLM connection failed for {event_code}: {exc}")
 
-    # Call LiteLLM with automatic exponential backoff on transient 429/5xx errors
-    backoff_delays = (5, 15, 30)
-    data = None
-    last_err: Exception | None = None
-    with httpx.Client(timeout=120.0) as client:
-        for attempt in range(len(backoff_delays) + 1):
-            try:
-                resp = client.post(
-                    f"{settings.litellm_base_url}/chat/completions",
-                    headers=headers,
-                    json=payload,
+                if resp.status_code == 200:
+                    data = resp.json()
+                    break
+
+                body_preview = resp.text[:400]
+                body_low = body_preview.lower()
+                is_hard_cap = resp.status_code == 429 and (
+                    "daily token limit" in body_low or "monthly token limit" in body_low
                 )
-            except (httpx.TimeoutException, httpx.NetworkError) as exc:
-                last_err = exc
-                if attempt < len(backoff_delays):
+                is_retryable = (resp.status_code in (429, 502, 503, 504)) and not is_hard_cap
+                if is_retryable and attempt < len(backoff_delays):
                     wait_s = backoff_delays[attempt]
-                    logger.warning("LLM network/timeout for %s, retrying in %ds: %s", event_code, wait_s, exc)
+                    logger.warning(
+                        "Transient LiteLLM %s for %s, backing off %ds...",
+                        resp.status_code,
+                        event_code,
+                        wait_s,
+                    )
                     time.sleep(wait_s)
                     continue
-                raise RuntimeError(f"LiteLLM connection failed for {event_code}: {exc}")
+                raise RuntimeError(f"LiteLLM error ({resp.status_code}): {body_preview}")
 
-            if resp.status_code == 200:
-                data = resp.json()
-                break
+        if data is None:
+            raise RuntimeError(f"LiteLLM failed for {event_code}: {last_err}")
+        content = data["choices"][0]["message"]["content"]
+        return _extract_json_object(content), (data.get("usage") or {})
 
-            body_preview = resp.text[:400]
-            body_low = body_preview.lower()
-            is_hard_cap = resp.status_code == 429 and (
-                "daily token limit" in body_low or "monthly token limit" in body_low
-            )
-            is_retryable = (resp.status_code in (429, 502, 503, 504)) and not is_hard_cap
-            if is_retryable and attempt < len(backoff_delays):
-                wait_s = backoff_delays[attempt]
-                logger.warning(
-                    "Transient LiteLLM %s for %s, backing off %ds...",
-                    resp.status_code,
-                    event_code,
-                    wait_s,
-                )
-                time.sleep(wait_s)
-                continue
-            raise RuntimeError(f"LiteLLM error ({resp.status_code}): {body_preview}")
-
-    if data is None:
-        raise RuntimeError(f"LiteLLM failed for {event_code}: {last_err}")
-
-    content = data["choices"][0]["message"]["content"]
-    usage = data.get("usage") or {}
-    parsed = _extract_json_object(content)
+    base_messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    total_prompt_tokens = 0
+    total_completion_tokens = 0
+    try:
+        parsed, u1 = _call_llm(base_messages, temperature=0.2)
+        total_prompt_tokens += int(u1.get("prompt_tokens") or 0)
+        total_completion_tokens += int(u1.get("completion_tokens") or 0)
+    except (json.JSONDecodeError, ValueError) as parse_err:
+        logger.warning(
+            "Invalid JSON from LLM for %s (%s); retrying once at temperature=0.0",
+            event_code,
+            parse_err,
+        )
+        retry_messages = [
+            *base_messages,
+            {
+                "role": "user",
+                "content": (
+                    "Your previous response had invalid JSON syntax. Return ONLY a single strictly "
+                    "valid compact JSON object with no unescaped double quotes inside string values."
+                ),
+            },
+        ]
+        parsed, u2 = _call_llm(retry_messages, temperature=0.0)
+        total_prompt_tokens += int(u2.get("prompt_tokens") or 0)
+        total_completion_tokens += int(u2.get("completion_tokens") or 0)
+    usage = {
+        "prompt_tokens": total_prompt_tokens,
+        "completion_tokens": total_completion_tokens,
+    }
 
     tax_by_slug = {t["slug"]: t["label"] for t in taxonomy}
     now = utc_now()

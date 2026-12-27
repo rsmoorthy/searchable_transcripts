@@ -408,3 +408,22 @@ def test_migrations_curator_fields_and_stable_segment_hash(isolated_app: TestCli
     assert ev_hit["description"] == "Blessing can be a curse. mosquito story"
     assert ev_hit["summary"] == "AI generated summary text."
     assert ev_hit["curator_notes"] == "Verify verse numbering with Indrani"
+
+
+def test_extract_json_object_repairs_missing_and_trailing_commas():
+    from app.llm_service import _extract_json_object
+
+    malformed = """```json
+    {
+      "suggested_title": "Conviction on the Path",
+      "summary": "A discussion on receptivity.",
+      "chapters": [
+        {"timestamp_sec": 60, "title": "Opening question"}
+        {"timestamp_sec": 420, "title": "Unwavering conviction"},
+      ],
+      "tags": []
+    }
+    ```"""
+    parsed = _extract_json_object(malformed)
+    assert parsed["suggested_title"] == "Conviction on the Path"
+    assert len(parsed["chapters"]) == 2
