@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -378,6 +379,48 @@ func clampIntField(body map[string]any, key string, limit int, setDefault bool) 
 	}
 }
 
+func newUUIDv4() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return fmt.Sprintf("session-%d", time.Now().UnixNano())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40 // Version 4
+	b[8] = (b[8] & 0x3f) | 0x80 // Variant 10
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func isValidSessionID(s string) bool {
+	if len(s) == 0 || len(s) > 256 {
+		return false
+	}
+	low := strings.ToLower(s)
+	if low == "null" || low == "undefined" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func extractSessionID(h http.Header) string {
+	candidates := []string{
+		"CommandCode-Session-Id",
+		"X-Session-Id",
+		"Session-Id",
+		"X-Claude-Code-Session-Id",
+		"Agent-Session-Id",
+	}
+	for _, name := range candidates {
+		if val := strings.TrimSpace(h.Get(name)); isValidSessionID(val) {
+			return val
+		}
+	}
+	return ""
+}
+
 func (p *Proxy) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeOpenAIError(w, http.StatusMethodNotAllowed, "POST required", "invalid_request_error")
@@ -429,6 +472,8 @@ func (p *Proxy) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 
 	var lastErr string
 	lastStatus := http.StatusBadGateway
+	clientSessionID := extractSessionID(r.Header)
+	generatedSessionID := ""
 
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		dep := deps[(startIdx+attempt)%len(deps)]
@@ -466,6 +511,14 @@ func (p *Proxy) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		}
 		upReq.Header.Set("Content-Type", "application/json")
 		upReq.Header.Set("Authorization", "Bearer "+dep.APIKey)
+		if clientSessionID != "" {
+			upReq.Header.Set("CommandCode-Session-Id", clientSessionID)
+		} else if strings.Contains(strings.ToLower(dep.APIBase), "commandcode") {
+			if generatedSessionID == "" {
+				generatedSessionID = newUUIDv4()
+			}
+			upReq.Header.Set("CommandCode-Session-Id", generatedSessionID)
+		}
 
 		upResp, err := p.client.Do(upReq)
 		if err != nil {

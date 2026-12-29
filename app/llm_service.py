@@ -7,6 +7,7 @@ import logging
 import re
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
@@ -193,7 +194,11 @@ def classify_single_event(
         ]
 
     system_prompt, user_prompt = _build_classification_prompt(event, segments, taxonomy, glossary)
-    headers = {"Content-Type": "application/json"}
+    session_id = f"classify-{event_code}-{uuid.uuid4()}"
+    headers = {
+        "Content-Type": "application/json",
+        "CommandCode-Session-Id": session_id,
+    }
     if settings.litellm_api_key:
         headers["Authorization"] = f"Bearer {settings.litellm_api_key}"
 

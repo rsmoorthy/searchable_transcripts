@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from typing import Any
 
 import httpx
@@ -162,7 +163,10 @@ def ask_transcripts(
         f"TRANSCRIPT EXCERPTS:\n{excerpts_block}"
     )
 
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "CommandCode-Session-Id": f"qa-{uuid.uuid4()}",
+    }
     if settings.litellm_api_key:
         headers["Authorization"] = f"Bearer {settings.litellm_api_key}"
 

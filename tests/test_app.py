@@ -292,7 +292,9 @@ def test_curator_and_admin_workflows_and_llm_preserves_pinned_tags(isolated_app:
         mock_client = mock_client_cls.return_value.__enter__.return_value
         mock_client.post.return_value = mock_resp
         usage = classify_single_event("E00088")
+        sent_headers = mock_client.post.call_args.kwargs["headers"]
 
+    assert sent_headers["CommandCode-Session-Id"].startswith("classify-E00088-")
     assert usage["prompt_tokens"] == 500
     ev_resp = isolated_app.get("/api/events/E00088", cookies=cur_c).json()
     # Curated title MUST remain intact; ai_title stored separately
@@ -333,7 +335,9 @@ def test_ask_ai_grounded_qa_and_rbac(isolated_app: TestClient):
         mock_client = mock_client_cls.return_value.__enter__.return_value
         mock_client.post.return_value = mock_resp
         resp = isolated_app.post("/api/ask", cookies=reader_c, json={"question": "What is Vishrantham?"})
+        qa_headers = mock_client.post.call_args.kwargs["headers"]
 
+    assert qa_headers["CommandCode-Session-Id"].startswith("qa-")
     assert resp.status_code == 200
     body = resp.json()
     assert "[E00088 @ 00:02:02]" in body["answer"]
